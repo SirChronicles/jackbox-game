@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Party Panic — Join Game</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">🎉 Party Panic</div>
+    <nav>
+      <a href="/" class="nav-link">Lobby</a>
+      <a href="/play" class="nav-link active">Join</a>
+      <a href="/settings" class="nav-link">Settings</a>
+    </nav>
+  </header>
+
+  <main class="container narrow">
+    <section class="panel" id="join-panel">
+      <h1>Join a Game</h1>
+      <form id="join-form" autocomplete="off">
+        <label for="room-input">Room code (4 letters)</label>
+        <input id="room-input" class="code-input" type="text" maxlength="4" placeholder="ABCD" required>
+
+        <label for="nick-input">Nickname</label>
+        <input id="nick-input" type="text" maxlength="24" placeholder="e.g. Sam" required>
+
+        <label for="avatar-input">Pick your avatar</label>
+        <select id="avatar-input">
+          <option value="🦊">🦊 Fox</option>
+          <option value="🐸">🐸 Frog</option>
+          <option value="👻">👻 Ghost</option>
+          <option value="🤖">🤖 Robot</option>
+          <option value="🐙">🐙 Octopus</option>
+          <option value="🦄">🦄 Unicorn</option>
+          <option value="🐼">🐼 Panda</option>
+          <option value="🍕">🍕 Pizza</option>
+        </select>
+
+        <button type="submit" class="btn btn-primary btn-block">Connect 🎮</button>
+      </form>
+      <p id="join-error" class="error"></p>
+    </section>
+
+    <section class="panel hidden" id="waiting-panel">
+      <h1>You're in! 🎉</h1>
+      <p class="waiting-avatar" id="waiting-avatar">🎮</p>
+      <p class="waiting-text">Waiting for the host to start the game…</p>
+      <div class="room-code-row">
+        <span class="label">Room:</span>
+        <span id="waiting-room" class="room-code">----</span>
+      </div>
+      <h2>Players <span id="waiting-count" class="badge">0</span></h2>
+      <ul id="waiting-players" class="player-list"></ul>
+      <div id="game-started-banner" class="started-banner hidden">
+        🚀 Game starting! Head to the big screen.
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/play.js"></script>
+</body>
+</html>

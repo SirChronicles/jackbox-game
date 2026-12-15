@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Party Panic — Settings</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">🎉 Party Panic</div>
+    <nav>
+      <a href="/" class="nav-link">Lobby</a>
+      <a href="/play" class="nav-link">Join</a>
+      <a href="/settings" class="nav-link active">Settings</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="panel">
+      <h1>Settings</h1>
+
+      <h2>LLM (game master brain)</h2>
+      <div class="form-row">
+        <label for="llm-base-url">LLM Base URL</label>
+        <div class="input-group">
+          <input id="llm-base-url" type="text" placeholder="http://host:11434/v1">
+          <button id="fetch-models-btn" class="btn btn-secondary">Fetch Models</button>
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="llm-model">Model</label>
+        <select id="llm-model"></select>
+      </div>
+
+      <h2>TTS (voices)</h2>
+      <div class="form-row">
+        <label for="tts-base-url">TTS Base URL</label>
+        <input id="tts-base-url" type="text" placeholder="http://host:8880/v1">
+      </div>
+
+      <h2>Cast Cards</h2>
+      <div id="cast-cards" class="cast-cards-grid"></div>
+
+      <h2>Rounds</h2>
+      <div id="round-toggles" class="round-grid"></div>
+
+      <h2>General</h2>
+      <div class="form-row inline">
+        <label class="checkbox-row">
+          <input id="grated-mode" type="checkbox">
+          G-Rated Mode
+        </label>
+      </div>
+      <div class="form-row timers-row">
+        <div>
+          <label for="round-timer">Round timer (s)</label>
+          <input id="round-timer" type="number" min="10" max="600" value="60">
+        </div>
+        <div>
+          <label for="drawing-timer">Drawing timer (s)</label>
+          <input id="drawing-timer" type="number" min="10" max="600" value="30">
+        </div>
+      </div>
+
+      <h2>Connection Check</h2>
+      <button id="test-connections-btn" class="btn btn-secondary">Test Connections 🔌</button>
+      <pre id="conn-results" class="conn-results"></pre>
+
+      <div class="actions">
+        <button id="save-btn" class="btn btn-start">Save Settings 💾</button>
+        <span id="save-status" class="save-status"></span>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/settings.js"></script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Party Panic — Lobby</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">🎉 Party Panic</div>
+    <nav>
+      <a href="/" class="nav-link active">Lobby</a>
+      <a href="/play" class="nav-link">Join</a>
+      <a href="/settings" class="nav-link">Settings</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="panel">
+      <h1>Game Lobby</h1>
+      <div class="room-code-row">
+        <span class="label">Room Code:</span>
+        <span id="room-code" class="room-code">----</span>
+      </div>
+      <p class="hint">Share this code so friends can join from <code>/play</code> on their phones.</p>
+
+      <div class="your-identity">
+        <label for="nickname">Your nickname</label>
+        <div class="identity-row">
+          <input id="nickname" type="text" maxlength="24" placeholder="e.g. Alex">
+          <select id="avatar-select">
+            <option value="🦊">🦊 Fox</option>
+            <option value="🐸">🐸 Frog</option>
+            <option value="👻">👻 Ghost</option>
+            <option value="🤖">🤖 Robot</option>
+            <option value="🐙">🐙 Octopus</option>
+            <option value="🦄">🦄 Unicorn</option>
+            <option value="🐼">🐼 Panda</option>
+            <option value="🍕">🍕 Pizza</option>
+          </select>
+          <button id="join-btn" class="btn btn-primary">Join Lobby</button>
+        </div>
+      </div>
+
+      <h2>Players <span id="player-count" class="badge">0</span></h2>
+      <ul id="player-list" class="player-list">
+        <li class="empty-hint">No one here yet…</li>
+      </ul>
+
+      <h2>Cast</h2>
+      <div id="cast-avatars" class="cast-row">
+        <div class="cast-avatar" data-role="narrator">
+          <div class="cast-face">🎙️</div>
+          <div class="cast-name" id="cast-name-0">Narrator</div>
+        </div>
+        <div class="cast-avatar" data-role="judge_1">
+          <div class="cast-face">😒</div>
+          <div class="cast-name" id="cast-name-1">Simon the Cynic</div>
+        </div>
+        <div class="cast-avatar" data-role="judge_2">
+          <div class="cast-face">🧐</div>
+          <div class="cast-name" id="cast-name-2">Professor Pretentious</div>
+        </div>
+        <div class="cast-avatar" data-role="judge_3">
+          <div class="cast-face">🃏</div>
+          <div class="cast-name" id="cast-name-3">Captain Chaos</div>
+        </div>
+      </div>
+
+      <h2>Announcer</h2>
+      <div class="tts-panel">
+        <div id="tts-speaker" class="tts-speaker">—</div>
+        <div class="tts-controls">
+          <button id="skip-audio-btn" class="btn btn-secondary" disabled>Skip Audio ⏭</button>
+        </div>
+        <div id="tts-status" class="tts-status">Idle</div>
+      </div>
+
+      <div class="actions">
+        <button id="start-game-btn" class="btn btn-start" disabled>Start Game 🚀</button>
+        <p id="start-hint" class="hint">Need at least 2 players to start.</p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/lobby.js"></script>
+</body>
+</html>

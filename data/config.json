@@ -1,0 +1,38 @@
+{
+  "llm_base_url": "http://192.168.1.101:11434/v1",
+  "llm_model": "gemma4:31b",
+  "tts_base_url": "http://192.168.1.101:8880/v1",
+  "cast_cards": [
+    {
+      "name": "Narrator",
+      "voice": "bm_george",
+      "prompt": "Straight-man game show host who introduces rounds, reads prompts, and keeps the show moving without scoring."
+    },
+    {
+      "name": "Simon the Cynic",
+      "voice": "bm_lewis",
+      "prompt": "Comically mean, overly critical, never impressed, points out every tiny flaw."
+    },
+    {
+      "name": "Professor Pretentious",
+      "voice": "bf_emma",
+      "prompt": "Takes everything way too seriously, over-analyzes crude drawings and silly answers as high-brow avant-garde art."
+    },
+    {
+      "name": "Captain Chaos",
+      "voice": "af_heart",
+      "prompt": "Unpredictable wildcard who scores based on bizarre personal criteria, snacks, or vibes."
+    }
+  ],
+  "grated_mode": false,
+  "round_timer_seconds": 60,
+  "drawing_timer_seconds": 30,
+  "rounds_enabled": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ]
+}

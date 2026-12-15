@@ -1,0 +1,9 @@
+services:
+  jackbox-game:
+    build: .
+    container_name: jackbox-game
+    ports:
+      - "4000:4000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
