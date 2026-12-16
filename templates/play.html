@@ -18,39 +18,48 @@
 
   <main class="container narrow">
     <section class="panel" id="join-panel">
-      <h1>Join a Game</h1>
-      <form id="join-form" autocomplete="off">
-        <label for="room-input">Room code (4 letters)</label>
-        <input id="room-input" class="code-input" type="text" maxlength="4" placeholder="ABCD" required>
+      <h1>Join the Game</h1>
 
-        <label for="nick-input">Nickname</label>
-        <input id="nick-input" type="text" maxlength="24" placeholder="e.g. Sam" required>
+      <label for="nick-input">Nickname</label>
+      <input id="nick-input" type="text" maxlength="24" placeholder="e.g. Sam" required>
 
-        <label for="avatar-input">Pick your avatar</label>
-        <select id="avatar-input">
-          <option value="🦊">🦊 Fox</option>
-          <option value="🐸">🐸 Frog</option>
-          <option value="👻">👻 Ghost</option>
-          <option value="🤖">🤖 Robot</option>
-          <option value="🐙">🐙 Octopus</option>
-          <option value="🦄">🦄 Unicorn</option>
-          <option value="🐼">🐼 Panda</option>
-          <option value="🍕">🍕 Pizza</option>
-        </select>
+      <h2>Draw your Self-Portrait 🎨</h2>
+      <p class="hint">Sketch your face — it becomes your player card on the TV!</p>
 
-        <button type="submit" class="btn btn-primary btn-block">Connect 🎮</button>
-      </form>
+      <div class="draw-wrap">
+        <canvas id="portrait-canvas" width="256" height="256"></canvas>
+        <div class="draw-tools">
+          <div class="swatches" id="swatches">
+            <button type="button" class="swatch selected" data-color="#000000" style="background:#000000" aria-label="Black"></button>
+            <button type="button" class="swatch" data-color="#ffffff" style="background:#ffffff" aria-label="White"></button>
+            <button type="button" class="swatch" data-color="#ff5f5f" style="background:#ff5f5f" aria-label="Red"></button>
+            <button type="button" class="swatch" data-color="#ffcc00" style="background:#ffcc00" aria-label="Yellow"></button>
+            <button type="button" class="swatch" data-color="#4cd964" style="background:#4cd964" aria-label="Green"></button>
+            <button type="button" class="swatch" data-color="#7b5cff" style="background:#7b5cff" aria-label="Purple"></button>
+          </div>
+          <div class="brush-row" id="brush-row">
+            <button type="button" class="brush selected" data-size="4" aria-label="Small brush">
+              <span class="brush-dot dot-small"></span>
+            </button>
+            <button type="button" class="brush" data-size="10" aria-label="Large brush">
+              <span class="brush-dot dot-large"></span>
+            </button>
+            <button type="button" id="clear-canvas-btn" class="btn btn-secondary btn-small">Clear</button>
+          </div>
+        </div>
+      </div>
+
+      <button id="join-btn" class="btn btn-primary btn-block">Join Game 🎮</button>
       <p id="join-error" class="error"></p>
     </section>
 
     <section class="panel hidden" id="waiting-panel">
       <h1>You're in! 🎉</h1>
-      <p class="waiting-avatar" id="waiting-avatar">🎮</p>
-      <p class="waiting-text">Waiting for the host to start the game…</p>
-      <div class="room-code-row">
-        <span class="label">Room:</span>
-        <span id="waiting-room" class="room-code">----</span>
+      <div class="portrait-card">
+        <img id="waiting-portrait" class="portrait-img" alt="Your self-portrait">
+        <div id="waiting-nick" class="portrait-nick"></div>
       </div>
+      <p class="waiting-text">You're in! Watch the TV screen…</p>
       <h2>Players <span id="waiting-count" class="badge">0</span></h2>
       <ul id="waiting-players" class="player-list"></ul>
       <div id="game-started-banner" class="started-banner hidden">

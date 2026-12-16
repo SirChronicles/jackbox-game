@@ -11,7 +11,7 @@ class CastCard(BaseModel):
 
 class GameConfig(BaseModel):
     llm_base_url: str = "http://192.168.1.101:11434/v1"
-    llm_model: str = "gemma4:31b"
+    llm_model: str = "jetelain/Qwen3.8-27B:latest"
     tts_base_url: str = "http://192.168.1.101:8880/v1"
     cast_cards: List[CastCard] = [
         CastCard(
@@ -39,6 +39,7 @@ class GameConfig(BaseModel):
     round_timer_seconds: int = 60
     drawing_timer_seconds: int = 30
     rounds_enabled: List[bool] = [True, True, True, True, True, True]
+    game_started: bool = False
 
 
 class LLMModelsResponse(BaseModel):

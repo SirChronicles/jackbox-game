@@ -1,57 +1,149 @@
 (function () {
   "use strict";
 
+  const ROOM = "MAIN";
+
   const els = {
     joinPanel: document.getElementById("join-panel"),
-    joinForm: document.getElementById("join-form"),
-    roomInput: document.getElementById("room-input"),
     nickInput: document.getElementById("nick-input"),
-    avatarInput: document.getElementById("avatar-input"),
+    joinBtn: document.getElementById("join-btn"),
     joinError: document.getElementById("join-error"),
+    canvas: document.getElementById("portrait-canvas"),
+    swatches: document.getElementById("swatches"),
+    brushRow: document.getElementById("brush-row"),
+    clearBtn: document.getElementById("clear-canvas-btn"),
     waitingPanel: document.getElementById("waiting-panel"),
-    waitingAvatar: document.getElementById("waiting-avatar"),
-    waitingRoom: document.getElementById("waiting-room"),
+    waitingPortrait: document.getElementById("waiting-portrait"),
+    waitingNick: document.getElementById("waiting-nick"),
     waitingPlayers: document.getElementById("waiting-players"),
     waitingCount: document.getElementById("waiting-count"),
     startedBanner: document.getElementById("game-started-banner"),
   };
 
-  // Pre-fill room code from ?room= query param.
-  const params = new URLSearchParams(window.location.search);
-  // Keep digits too: server codes may contain them, and the server only accepts alnum codes.
-  const presetRoom = (params.get("room") || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (presetRoom) els.roomInput.value = presetRoom.slice(0, 4);
+  // ---------- Portrait drawing pad ----------
+  const ctx = els.canvas.getContext("2d");
+  let color = "#000000";
+  let brushSize = 4;
+  let drawing = false;
+  let last = null;
 
+  function clearCanvas() {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, els.canvas.width, els.canvas.height);
+  }
+
+  function canvasPoint(evt) {
+    const rect = els.canvas.getBoundingClientRect();
+    return {
+      x: ((evt.clientX - rect.left) / rect.width) * els.canvas.width,
+      y: ((evt.clientY - rect.top) / rect.height) * els.canvas.height,
+    };
+  }
+
+  function strokeTo(p) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = brushSize;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    last = p;
+  }
+
+  function onDown(evt) {
+    evt.preventDefault();
+    drawing = true;
+    els.canvas.setPointerCapture(evt.pointerId);
+    last = canvasPoint(evt);
+    // Dot for a tap without a drag.
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(last.x, last.y, brushSize / 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function onMove(evt) {
+    if (!drawing) return;
+    evt.preventDefault();
+    strokeTo(canvasPoint(evt));
+  }
+
+  function onUp(evt) {
+    drawing = false;
+    last = null;
+  }
+
+  els.canvas.addEventListener("pointerdown", onDown);
+  els.canvas.addEventListener("pointermove", onMove);
+  els.canvas.addEventListener("pointerup", onUp);
+  els.canvas.addEventListener("pointercancel", onUp);
+
+  els.swatches.addEventListener("click", (e) => {
+    const btn = e.target.closest(".swatch");
+    if (!btn) return;
+    color = btn.dataset.color;
+    els.swatches.querySelectorAll(".swatch").forEach((s) => s.classList.toggle("selected", s === btn));
+  });
+
+  els.brushRow.addEventListener("click", (e) => {
+    const btn = e.target.closest(".brush");
+    if (!btn) return;
+    brushSize = parseInt(btn.dataset.size, 10);
+    els.brushRow.querySelectorAll(".brush").forEach((b) => b.classList.toggle("selected", b === btn));
+  });
+
+  els.clearBtn.addEventListener("click", clearCanvas);
+
+  clearCanvas();
+
+  // ---------- Join & WebSocket ----------
   let ws = null;
+  let nickname = "";
+  let portraitData = "";
+  let joined = false;
 
-  els.joinForm.addEventListener("submit", (e) => {
-    e.preventDefault();
+  function setJoinBtn(connecting) {
+    els.joinBtn.disabled = connecting;
+    els.joinBtn.textContent = connecting ? "Connecting…" : "Join Game 🎮";
+  }
+
+  function enterWaitingRoom() {
+    joined = true;
+    els.waitingPortrait.src = portraitData;
+    els.waitingNick.textContent = nickname;
+    els.joinPanel.classList.add("hidden");
+    els.waitingPanel.classList.remove("hidden");
+    // Keep the Party Panic header but hide the Lobby/Join/Settings links for players.
+    document.body.classList.add("player-view");
+  }
+
+  function leaveWaitingRoom(message) {
+    joined = false;
+    els.waitingPanel.classList.add("hidden");
+    els.joinPanel.classList.remove("hidden");
+    document.body.classList.remove("player-view");
+    setJoinBtn(false);
+    if (message) els.joinError.textContent = message;
+  }
+
+  els.joinBtn.addEventListener("click", () => {
+    if (joined) return;
     els.joinError.textContent = "";
-
-    const room = els.roomInput.value.trim().toUpperCase();
-    const nick = els.nickInput.value.trim();
-    if (room.length !== 4 || !/^[A-Z0-9]{4}$/.test(room)) {
-      els.joinError.textContent = "Room code must be exactly 4 letters/digits.";
-      return;
-    }
-    if (!nick) {
+    nickname = els.nickInput.value.trim();
+    if (!nickname) {
       els.joinError.textContent = "Please enter a nickname.";
       return;
     }
+    portraitData = els.canvas.toDataURL("image/png");
 
     const wsProtocol = window.location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws/lobby/${room}`);
+    ws = new WebSocket(`${wsProtocol}://${window.location.host}/ws/lobby/${ROOM}`);
+    setJoinBtn(true);
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({
-        type: "join",
-        nickname: nick,
-        avatar: els.avatarInput.value,
-      }));
-      els.waitingAvatar.textContent = els.avatarInput.value;
-      els.waitingRoom.textContent = room;
-      els.joinPanel.classList.add("hidden");
-      els.waitingPanel.classList.remove("hidden");
+      ws.send(JSON.stringify({ type: "join", data: { nickname: nickname, avatar: portraitData } }));
     };
 
     ws.onmessage = (evt) => {
@@ -59,6 +151,10 @@
       try { msg = JSON.parse(evt.data); } catch (err) { return; }
       if (msg.type === "room_update") {
         renderPlayers(msg.players || []);
+        if (msg.game_started) els.startedBanner.classList.remove("hidden");
+        // The server pushes a room_update the moment we connect; once it arrives
+        // the connection is confirmed, so move the player into the waiting room.
+        if (!joined) enterWaitingRoom();
       } else if (msg.type === "game_started") {
         els.startedBanner.classList.remove("hidden");
       } else if (msg.type === "error") {
@@ -67,14 +163,18 @@
     };
 
     ws.onclose = () => {
-      if (!els.waitingPanel.classList.contains("hidden")) {
-        els.waitingPanel.classList.add("hidden");
-        els.joinPanel.classList.remove("hidden");
-        els.joinError.textContent = "Lost connection to the lobby. Try again.";
+      if (joined) {
+        leaveWaitingRoom("Lost connection to the lobby. Try again.");
+      } else {
+        setJoinBtn(false);
+        els.joinError.textContent = "Couldn't reach the lobby. Check your connection and try again.";
       }
     };
 
-    ws.onerror = () => ws.close();
+    ws.onerror = () => {
+      // The browser fires onclose right after onerror; that handler restores the UI.
+      ws.close();
+    };
   });
 
   function renderPlayers(players) {
@@ -86,7 +186,7 @@
     }
     players.forEach((p) => {
       const li = document.createElement("li");
-      li.textContent = `${p.avatar || "🙂"} ${p.nickname}`;
+      li.textContent = p.nickname || "Player";
       els.waitingPlayers.appendChild(li);
     });
   }

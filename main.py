@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import random
@@ -13,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
+from announcer import joke_message, join_roast_message, welcome_message
 from schemas import GameConfig, TTSRequest
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -163,12 +165,16 @@ def generate_room_code() -> str:
 
 def build_room_update(room_code: str) -> dict:
     players = room_players.get(room_code, [])
+    config = load_config()
     return {
         "type": "room_update",
         "room_code": room_code,
         "players": players,
         "player_count": len(players),
-        "config": load_config().model_dump(),
+        "grated_mode": config.grated_mode,
+        "game_started": config.game_started,
+        "cast": [card.model_dump() for card in config.cast_cards],
+        "config": config.model_dump(),
     }
 
 
@@ -188,29 +194,67 @@ async def broadcast(room_code: str, message: dict) -> None:
             pass
 
 
+# Background joke loops: one per active room, only run while the game is waiting.
+JOKE_MIN_GAP = 25.0
+JOKE_MAX_GAP = 45.0
+_joke_tasks: Dict[str, asyncio.Task] = {}
+
+
+async def _joke_loop(room_code: str) -> None:
+    try:
+        while True:
+            await asyncio.sleep(random.uniform(JOKE_MIN_GAP, JOKE_MAX_GAP))
+            if not room_connections.get(room_code):
+                return
+            cfg = load_config()
+            if cfg.game_started:
+                return
+            if not room_players.get(room_code):
+                continue
+            msg = await joke_message(cfg)
+            await broadcast(room_code, msg)
+    except asyncio.CancelledError:
+        return
+
+
+def ensure_joke_loop(room_code: str) -> None:
+    if room_code not in _joke_tasks or _joke_tasks[room_code].done():
+        _joke_tasks[room_code] = asyncio.create_task(_joke_loop(room_code))
+
+
+def stop_joke_loop(room_code: str) -> None:
+    task = _joke_tasks.pop(room_code, None)
+    if task is not None:
+        task.cancel()
+
+
 @app.websocket("/ws/lobby/{room_code}")
 async def lobby_ws(websocket: WebSocket, room_code: str):
     await websocket.accept()
-    room_code = room_code.upper()
-    # Reject rooms with invalid codes so the client gets a clear error message.
-    if len(room_code) != 4 or not room_code.isalnum():
-        await websocket.send_json({"type": "error", "detail": "Room code must be 4 letters or digits."})
-        await websocket.close(code=1008, reason="Invalid room code")
-        return
+    room_code = (room_code or "MAIN").upper()
     room_connections.setdefault(room_code, []).append(websocket)
     room_players.setdefault(room_code, [])
 
     await websocket.send_json(build_room_update(room_code))
+
+    # First viewer of the room gets the announcer's opening line.
+    if len(room_connections[room_code]) == 1 and not room_players.get(room_code):
+        cfg = load_config()
+        if not cfg.game_started:
+            await broadcast(room_code, welcome_message(cfg))
+            ensure_joke_loop(room_code)
 
     try:
         while True:
             data = await websocket.receive_json()
             msg_type = data.get("type")
             if msg_type == "join":
-                nickname = str(data.get("nickname", "Guest")).strip()[:24] or "Guest"
-                avatar = str(data.get("avatar", ""))
+                payload = data.get("data", data)
+                nickname = str(payload.get("nickname", "Guest")).strip()[:24] or "Guest"
+                avatar = str(payload.get("avatar", ""))
                 players = room_players[room_code]
-                if not any(p.get("ws_id") == id(websocket) for p in players):
+                is_new = not any(p.get("ws_id") == id(websocket) for p in players)
+                if is_new:
                     players.append(
                         {
                             "ws_id": id(websocket),
@@ -220,8 +264,28 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                         }
                     )
                 await broadcast(room_code, build_room_update(room_code))
+                if is_new:
+                    cfg = load_config()
+                    if not cfg.game_started:
+                        roast = await join_roast_message(cfg, nickname, avatar)
+                        await broadcast(room_code, roast)
+            elif msg_type == "leave":
+                players = room_players[room_code]
+                room_players[room_code] = [p for p in players if p.get("ws_id") != id(websocket)]
+                await broadcast(room_code, build_room_update(room_code))
+            elif msg_type == "set_grated":
+                payload = data.get("data", data)
+                cfg = load_config()
+                cfg.grated_mode = bool(payload.get("grated_mode", cfg.grated_mode))
+                save_config(cfg)
+                await broadcast(room_code, build_room_update(room_code))
             elif msg_type == "start_game":
                 if len(room_players.get(room_code, [])) >= 2:
+                    cfg = load_config()
+                    cfg.game_started = True
+                    save_config(cfg)
+                    stop_joke_loop(room_code)
+                    await broadcast(room_code, build_room_update(room_code))
                     await broadcast(
                         room_code,
                         {"type": "game_started", "room_code": room_code, "config": load_config().model_dump()},
@@ -238,6 +302,12 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
         if not room_connections.get(room_code):
             room_connections.pop(room_code, None)
             room_players.pop(room_code, None)
+            stop_joke_loop(room_code)
+            # Nobody left in the room: reset the game so the host can start a new one.
+            cfg = load_config()
+            if cfg.game_started:
+                cfg.game_started = False
+                save_config(cfg)
         else:
             await broadcast(room_code, build_room_update(room_code))
 
