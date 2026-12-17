@@ -18,6 +18,8 @@
     waitingPlayers: document.getElementById("waiting-players"),
     waitingCount: document.getElementById("waiting-count"),
     startedBanner: document.getElementById("game-started-banner"),
+    reconnectBanner: document.getElementById("reconnect-banner"),
+    resetLink: document.getElementById("reset-player-btn"),
   };
 
   // ---------- Portrait drawing pad ----------
@@ -98,11 +100,40 @@
 
   clearCanvas();
 
+  // ---------- Persistent player identity ----------
+  // A UUID that survives refreshes, sleep, and network drops. The server keeps
+  // the seat (name, portrait, score) after a drop and hands it back on rejoin.
+  const LS_PLAYER_ID = "party_player_id";
+  const LS_NICKNAME = "party_nickname";
+  const LS_PORTRAIT = "party_portrait";
+
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return "10000000-1000-4000-8000-" + Array.from(crypto.getRandomValues(new Uint8Array(11)))
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function getOrCreatePlayerId() {
+    let pid = localStorage.getItem(LS_PLAYER_ID);
+    if (!pid) {
+      pid = uuid();
+      localStorage.setItem(LS_PLAYER_ID, pid);
+    }
+    return pid;
+  }
+
+  const playerId = getOrCreatePlayerId();
+  const savedNickname = localStorage.getItem(LS_NICKNAME) || "";
+  const savedPortrait = localStorage.getItem(LS_PORTRAIT) || "";
+
   // ---------- Join & WebSocket ----------
   let ws = null;
-  let nickname = "";
-  let portraitData = "";
+  let nickname = savedNickname;
+  let portraitData = savedPortrait;
   let joined = false;
+  let manualClose = false;
+  let reconnectTimer = null;
+  let pingTimer = null;
 
   function setJoinBtn(connecting) {
     els.joinBtn.disabled = connecting;
@@ -115,12 +146,15 @@
     els.waitingNick.textContent = nickname;
     els.joinPanel.classList.add("hidden");
     els.waitingPanel.classList.remove("hidden");
+    els.reconnectBanner.classList.add("hidden");
     // Keep the Party Panic header but hide the Lobby/Join/Settings links for players.
     document.body.classList.add("player-view");
   }
 
   function leaveWaitingRoom(message) {
     joined = false;
+    ws = null;
+    stopPings();
     els.waitingPanel.classList.add("hidden");
     els.joinPanel.classList.remove("hidden");
     document.body.classList.remove("player-view");
@@ -128,22 +162,26 @@
     if (message) els.joinError.textContent = message;
   }
 
-  els.joinBtn.addEventListener("click", () => {
-    if (joined) return;
-    els.joinError.textContent = "";
-    nickname = els.nickInput.value.trim();
-    if (!nickname) {
-      els.joinError.textContent = "Please enter a nickname.";
-      return;
-    }
-    portraitData = els.canvas.toDataURL("image/png");
-
+  // ---------- WebSocket with auto-reconnect ----------
+  function wsUrl() {
     const wsProtocol = window.location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${wsProtocol}://${window.location.host}/ws/lobby/${ROOM}`);
-    setJoinBtn(true);
+    return `${wsProtocol}://${window.location.host}/ws/lobby/${ROOM}`;
+  }
+
+  // Pre-fill the join form for returning players.
+  if (savedNickname) els.nickInput.value = savedNickname;
+
+  function openSocket() {
+    manualClose = false;
+    ws = new WebSocket(wsUrl());
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "join", data: { nickname: nickname, avatar: portraitData } }));
+      setJoinBtn(false);
+      els.joinError.textContent = "";
+      els.reconnectBanner.classList.add("hidden");
+      // Join (or re-claim the seat) with the persisted identity + portrait.
+      ws.send(JSON.stringify({ type: "join", data: { player_id: playerId, nickname: nickname, avatar: portraitData } }));
+      startPings();
     };
 
     ws.onmessage = (evt) => {
@@ -157,14 +195,40 @@
         if (!joined) enterWaitingRoom();
       } else if (msg.type === "game_started") {
         els.startedBanner.classList.remove("hidden");
+      } else if (msg.type === "kicked") {
+        // The host removed us from the lobby: wipe our identity and start fresh.
+        stopPings();
+        manualClose = true;
+        if (ws) ws.close();
+        localStorage.removeItem(LS_PLAYER_ID);
+        localStorage.removeItem(LS_NICKNAME);
+        localStorage.removeItem(LS_PORTRAIT);
+        location.reload();
+      } else if (msg.type === "lobby_reset") {
+        // Host reset the lobby: drop our identity and return to the join form.
+        manualClose = true;
+        stopPings();
+        if (ws) ws.close();
+        localStorage.removeItem(LS_PLAYER_ID);
+        localStorage.removeItem(LS_NICKNAME);
+        localStorage.removeItem(LS_PORTRAIT);
+        location.reload();
       } else if (msg.type === "error") {
         els.joinError.textContent = msg.detail || "Server rejected the connection.";
       }
     };
 
     ws.onclose = () => {
+      stopPings();
+      if (manualClose) return;
       if (joined) {
-        leaveWaitingRoom("Lost connection to the lobby. Try again.");
+        // Seat is kept server-side; just show the badge and retry the socket.
+        els.reconnectBanner.classList.remove("hidden");
+        scheduleReconnect();
+      } else if (nickname) {
+        // We had joined before (e.g. after a refresh) — retry quietly.
+        els.joinError.textContent = "Connection lost — reconnecting…";
+        scheduleReconnect();
       } else {
         setJoinBtn(false);
         els.joinError.textContent = "Couldn't reach the lobby. Check your connection and try again.";
@@ -172,21 +236,88 @@
     };
 
     ws.onerror = () => {
-      // The browser fires onclose right after onerror; that handler restores the UI.
-      ws.close();
+      // The browser fires onclose right after onerror; that handler does the rest.
+      try { ws.close(); } catch (e) {}
     };
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    els.joinError.textContent = "Connection lost — reconnecting…";
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      openSocket();
+    }, 2500);
+  }
+
+  // Keep the socket alive across phone sleep and NAT timeouts.
+  function startPings() {
+    stopPings();
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+    }, 20000);
+  }
+
+  function stopPings() {
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  }
+
+  els.joinBtn.addEventListener("click", () => {
+    if (joined) return;
+    els.joinError.textContent = "";
+    nickname = els.nickInput.value.trim();
+    if (!nickname) {
+      els.joinError.textContent = "Please enter a nickname.";
+      return;
+    }
+    portraitData = els.canvas.toDataURL("image/png");
+    // Persist identity so a refresh / phone sleep keeps the same seat.
+    localStorage.setItem(LS_NICKNAME, nickname);
+    localStorage.setItem(LS_PORTRAIT, portraitData);
+    setJoinBtn(true);
+    openSocket();
+  });
+
+  // Returning player: nickname + portrait were saved from a previous join,
+  // so skip the form and re-claim the seat directly.
+  if (savedNickname) {
+    els.joinError.textContent = "Reconnecting as " + savedNickname + "…";
+    openSocket();
+  }
+
+  // "Start fresh" wipes the saved identity and returns to a blank join form.
+  els.resetLink.addEventListener("click", () => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    manualClose = true;
+    stopPings();
+    if (ws) ws.close();
+    ws = null;
+    joined = false;
+    localStorage.removeItem(LS_PLAYER_ID);
+    localStorage.removeItem(LS_NICKNAME);
+    localStorage.removeItem(LS_PORTRAIT);
+    location.reload();
   });
 
   function renderPlayers(players) {
     els.waitingCount.textContent = players.length;
     els.waitingPlayers.innerHTML = "";
     if (players.length === 0) {
-      els.waitingPlayers.innerHTML = '<li class="empty-hint">Connecting…</li>';
+      els.waitingPlayers.innerHTML = '<li class="empty-hint">Waiting for players…</li>';
       return;
     }
     players.forEach((p) => {
       const li = document.createElement("li");
+      const isMe = p.player_id === playerId;
       li.textContent = p.nickname || "Player";
+      if (!p.connected) li.classList.add("away");
+      if (isMe) li.classList.add("me");
       els.waitingPlayers.appendChild(li);
     });
   }

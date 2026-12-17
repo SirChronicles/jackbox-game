@@ -562,3 +562,62 @@ body.tv .round-grid { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)
 body.tv .round-toggle { font-size: 1.15rem; padding: 0.9rem 1.1rem; }
 body.tv .conn-results { font-size: 1.1rem; min-height: 4rem; padding: 1rem; }
 body.tv .save-status { font-size: 1.15rem; }
+
+/* ---------- Persistent sessions ---------- */
+.portrait-card.away {
+  opacity: 0.5;
+  border-style: dashed;
+}
+.portrait-card.away:hover { transform: none; }
+
+.reconnect-badge {
+  margin-top: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #1a1a00;
+  background: var(--accent);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  display: inline-block;
+}
+
+.kick-btn { margin-top: 0.5rem; }
+
+.reconnect-banner {
+  background: rgba(255, 204, 0, 0.15);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 0.9rem;
+  font-weight: 700;
+  text-align: center;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.btn-danger { background: #ff5f5f; color: #2b0000; }
+
+.btn-link {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--muted, #9a9ab0);
+  text-decoration: underline;
+  font-size: 0.85rem;
+  margin-top: 1.2rem;
+  padding: 0;
+}
+.btn-link:hover { color: #fff; }
+
+.player-list li.away { opacity: 0.55; font-style: italic; }
+.player-list li.me { font-weight: 800; }
+
+body.tv .reconnect-badge { font-size: 0.95rem; padding: 0.25rem 0.9rem; }
+body.tv .kick-btn { margin-top: 0.7rem; }

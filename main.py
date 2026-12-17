@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.websockets import WebSocketDisconnected
 
 from announcer import joke_message, join_roast_message, welcome_message
 from schemas import GameConfig, TTSRequest
@@ -157,6 +158,9 @@ async def tts_speak(req: TTSRequest):
 
 room_connections: Dict[str, List[WebSocket]] = {}
 room_players: Dict[str, List[dict]] = {}
+# room -> {websocket: player_id}; lets a returning player re-claim their seat
+# when their phone wakes up or the browser refreshes.
+room_ws_owner: Dict[str, Dict[WebSocket, str]] = {}
 
 
 def generate_room_code() -> str:
@@ -198,6 +202,7 @@ async def broadcast(room_code: str, message: dict) -> None:
 JOKE_MIN_GAP = 25.0
 JOKE_MAX_GAP = 45.0
 _joke_tasks: Dict[str, asyncio.Task] = {}
+_background_tasks: "set[asyncio.Task]" = set()
 
 
 async def _joke_loop(room_code: str) -> None:
@@ -228,12 +233,38 @@ def stop_joke_loop(room_code: str) -> None:
         task.cancel()
 
 
+def spawn_background(coro) -> asyncio.Task:
+    """Fire-and-forget a coroutine while keeping a strong reference so the
+    event loop doesn't garbage-collect the task mid-flight."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+async def _broadcast_soon(room_code: str, make_message) -> None:
+    """Build and send a slow (LLM-backed) message without blocking a handler's
+    receive loop. The caller's socket may already be gone by the time the
+    message is ready; that's fine, the player will hear it after reconnecting
+    if still in the room, or simply miss a one-off line.
+    """
+    try:
+        msg = await make_message()
+        if msg is not None:
+            await broadcast(room_code, msg)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+
+
 @app.websocket("/ws/lobby/{room_code}")
 async def lobby_ws(websocket: WebSocket, room_code: str):
     await websocket.accept()
     room_code = (room_code or "MAIN").upper()
     room_connections.setdefault(room_code, []).append(websocket)
     room_players.setdefault(room_code, [])
+    room_ws_owner.setdefault(room_code, {})
 
     await websocket.send_json(build_room_update(room_code))
 
@@ -250,29 +281,93 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
             msg_type = data.get("type")
             if msg_type == "join":
                 payload = data.get("data", data)
+                player_id = str(payload.get("player_id", "")).strip()[:64]
                 nickname = str(payload.get("nickname", "Guest")).strip()[:24] or "Guest"
                 avatar = str(payload.get("avatar", ""))
                 players = room_players[room_code]
-                is_new = not any(p.get("ws_id") == id(websocket) for p in players)
+                existing = next((p for p in players if p.get("player_id") == player_id), None) if player_id else None
+                is_new = existing is None
                 if is_new:
+                    player_id = player_id or "p_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=16))
                     players.append(
                         {
-                            "ws_id": id(websocket),
+                            "player_id": player_id,
                             "nickname": nickname,
                             "avatar": avatar,
                             "ready": False,
+                            "connected": True,
                         }
                     )
+                else:
+                    # Returning player (phone woke, browser refreshed): re-claim the seat.
+                    existing["nickname"] = nickname
+                    existing["avatar"] = avatar
+                    existing["connected"] = True
+                    # Steal the ws back from a zombie connection that never cleaned up.
+                    # Drop its owner entry first so its deferred finally() can't
+                    # re-mark the seat as disconnected after we just set it True.
+                    stale = [w for w, pid in room_ws_owner[room_code].items() if pid == player_id and w is not websocket]
+                    for w in stale:
+                        room_ws_owner[room_code].pop(w, None)
+                        try:
+                            await w.close(code=4000)
+                        except Exception:
+                            pass
+                room_ws_owner[room_code][websocket] = player_id
                 await broadcast(room_code, build_room_update(room_code))
                 if is_new:
                     cfg = load_config()
                     if not cfg.game_started:
-                        roast = await join_roast_message(cfg, nickname, avatar)
-                        await broadcast(room_code, roast)
+                        # Generate the LLM roast off the receive loop: it can take
+                        # tens of seconds, and blocking here would defer disconnect
+                        # handling for this socket until it finishes.
+                        spawn_background(
+                            _broadcast_soon(
+                                room_code,
+                                lambda nick=nickname, av=avatar: join_roast_message(cfg, nick, av),
+                            )
+                        )
+                    ensure_joke_loop(room_code)
             elif msg_type == "leave":
-                players = room_players[room_code]
-                room_players[room_code] = [p for p in players if p.get("ws_id") != id(websocket)]
+                player_id = room_ws_owner.get(room_code, {}).get(websocket)
+                if player_id:
+                    for p in room_players.get(room_code, []):
+                        if p.get("player_id") == player_id:
+                            p["connected"] = False
                 await broadcast(room_code, build_room_update(room_code))
+            elif msg_type == "kick":
+                # Host-side: permanently remove a stuck player from the lobby.
+                payload = data.get("data", data)
+                player_id = str(payload.get("player_id", "")).strip()[:64]
+                players = room_players[room_code]
+                victim = next((p for p in players if p.get("player_id") == player_id), None)
+                if victim is not None:
+                    room_players[room_code] = [p for p in players if p.get("player_id") != player_id]
+                    await broadcast(room_code, build_room_update(room_code))
+                    # Tell the kicked client (if its socket is still alive) to reset itself.
+                    for w, pid in list(room_ws_owner[room_code].items()):
+                        if pid == player_id:
+                            try:
+                                await w.send_json({"type": "kicked", "player_id": player_id})
+                            except Exception:
+                                pass
+            elif msg_type == "reset":
+                # Host-side: wipe all players and game state for a fresh round.
+                room_players[room_code] = []
+                for w in list(room_ws_owner[room_code]):
+                    try:
+                        await w.send_json({"type": "lobby_reset"})
+                    except Exception:
+                        pass
+                stop_joke_loop(room_code)
+                cfg = load_config()
+                if cfg.game_started:
+                    cfg.game_started = False
+                    save_config(cfg)
+                await broadcast(room_code, build_room_update(room_code))
+                cfg = load_config()
+                await broadcast(room_code, welcome_message(cfg))
+                ensure_joke_loop(room_code)
             elif msg_type == "set_grated":
                 payload = data.get("data", data)
                 cfg = load_config()
@@ -280,7 +375,8 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                 save_config(cfg)
                 await broadcast(room_code, build_room_update(room_code))
             elif msg_type == "start_game":
-                if len(room_players.get(room_code, [])) >= 2:
+                active_players = [p for p in room_players.get(room_code, []) if p.get("connected")]
+                if len(active_players) >= 2:
                     cfg = load_config()
                     cfg.game_started = True
                     save_config(cfg)
@@ -292,16 +388,30 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                     )
             elif msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, WebSocketDisconnected):
+        # WebSocketDisconnect: the client closed. WebSocketDisconnected: the
+        # socket was closed underneath us (e.g. a stale duplicate connection was
+        # closed by a re-join, or the room cleaned up while we were awaiting).
+        # Either way the finally block below runs the same cleanup.
         pass
     finally:
         conns = room_connections.get(room_code, [])
         if websocket in conns:
             conns.remove(websocket)
-        room_players[room_code] = [p for p in room_players.get(room_code, []) if p.get("ws_id") != id(websocket)]
-        if not room_connections.get(room_code):
+        owner = room_ws_owner.get(room_code, {})
+        player_id = owner.pop(websocket, None)
+        # Soft disconnect: keep the seat (portrait, name, score) alive so the
+        # player can re-claim it. The seat is removed by an explicit kick or reset.
+        if player_id:
+            for p in room_players.get(room_code, []):
+                if p.get("player_id") == player_id:
+                    p["connected"] = False
+                    break
+        still_seated = bool(room_players.get(room_code))
+        if not conns and not still_seated:
             room_connections.pop(room_code, None)
             room_players.pop(room_code, None)
+            room_ws_owner.pop(room_code, None)
             stop_joke_loop(room_code)
             # Nobody left in the room: reset the game so the host can start a new one.
             cfg = load_config()
