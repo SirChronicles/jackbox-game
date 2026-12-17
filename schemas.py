@@ -62,6 +62,114 @@ class TTSRequest(BaseModel):
     role: Optional[str] = None
 
 
+# ---------------------------------------------------------------------------
+# Judging schemas
+#
+# Server-side LLM judging (when implemented) must return JSON conforming to
+# these schemas; the spoken lines are then emitted to the lobby as
+# speak / speak_batch messages for the Kokoro TTS queue in static/lobby.js.
+# A review whose item carries an "interrupt" flag (true) belongs to a live
+# argument between two judges: the client is allowed to play it on top of
+# the clip currently on air. All other clips must never overlap.
+# ---------------------------------------------------------------------------
+
+STANDARD_JUDGING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "narrator_intro": {
+            "type": "string",
+            "description": "1-2 sentences from the Narrator introducing the judging results.",
+        },
+        "player_judgments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "player_id": {"type": "string"},
+                    "player_name": {"type": "string"},
+                    "censored_by_g_rated": {"type": "boolean"},
+                    "judge_reviews": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "judge_id": {
+                                    "type": "string",
+                                    "enum": ["judge_1", "judge_2", "judge_3"],
+                                },
+                                "spoken_critique": {
+                                    "type": "string",
+                                    "description": "Max 25 words. React to the submission and argue or banter with at least one other judge.",
+                                },
+                                "score": {"type": "integer", "minimum": 0, "maximum": 10},
+                                "interrupt": {
+                                    "type": "boolean",
+                                    "description": "True when this review interrupts a live argument between judges.",
+                                },
+                            },
+                            "required": ["judge_id", "spoken_critique", "score"],
+                        },
+                    },
+                },
+                "required": [
+                    "player_id",
+                    "player_name",
+                    "censored_by_g_rated",
+                    "judge_reviews",
+                ],
+            },
+        },
+        "narrator_outro": {
+            "type": "string",
+            "description": "1 punchy wrap-up sentence from the Narrator transitioning to the scoreboard.",
+        },
+    },
+    "required": ["narrator_intro", "player_judgments", "narrator_outro"],
+}
+
+BRAWL_JUDGING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "narrator_intro": {
+            "type": "string",
+            "description": "1-2 sentences introducing the two fighters based on visual details in their drawings.",
+        },
+        "judge_reviews": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "judge_id": {
+                        "type": "string",
+                        "enum": ["judge_1", "judge_2", "judge_3"],
+                    },
+                    "spoken_critique": {
+                        "type": "string",
+                        "description": "Max 30 words describing how the two drawings fight and arguing with another judge.",
+                    },
+                    "picked_winner_id": {"type": "string"},
+                    "interrupt": {
+                        "type": "boolean",
+                        "description": "True when this review interrupts a live argument between judges.",
+                    },
+                },
+                "required": ["judge_id", "spoken_critique", "picked_winner_id"],
+            },
+        },
+        "overall_winner_id": {"type": "string"},
+        "narrator_outro": {
+            "type": "string",
+            "description": "1 sentence declaring the winner of the brawl.",
+        },
+    },
+    "required": ["narrator_intro", "judge_reviews", "overall_winner_id", "narrator_outro"],
+}
+
+
 class JoinMessage(BaseModel):
     type: str = "join"
     nickname: str
