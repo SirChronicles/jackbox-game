@@ -621,3 +621,291 @@ body.tv .save-status { font-size: 1.15rem; }
 
 body.tv .reconnect-badge { font-size: 0.95rem; padding: 0.25rem 0.9rem; }
 body.tv .kick-btn { margin-top: 0.7rem; }
+
+/* ---------- Text Rounds (phone) ---------- */
+.round-badge {
+  background: var(--accent);
+  color: #2b2400;
+  font-weight: 800;
+  margin-bottom: 0.5rem;
+}
+.round-title {
+  font-size: 1.5rem;
+  margin: 0.2rem 0 0.5rem;
+  color: var(--accent);
+}
+.round-question {
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+  margin: 0 0 0.6rem;
+}
+.round-prompt {
+  font-size: 1.05rem;
+  line-height: 1.45;
+  color: var(--muted, var(--text));
+  min-height: 2.6em;
+}
+.round-timer {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.8rem 0;
+}
+.timer-bar {
+  flex: 1;
+  height: 10px;
+  background: var(--panel-2);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.timer-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--ok);
+  border-radius: 999px;
+  transition: width 0.25s linear, background 0.3s;
+}
+.timer-fill.timer-low { background: var(--err); }
+.timer-seconds {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  min-width: 2.6em;
+  text-align: right;
+}
+.round-answer {
+  resize: vertical;
+  min-height: 90px;
+  margin-bottom: 0.7rem;
+}
+.submitted-note {
+  color: var(--ok);
+  font-weight: 700;
+  text-align: center;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+.judging-note {
+  text-align: center;
+  color: var(--accent);
+  font-weight: 700;
+  animation: pulse 1.6s ease-in-out infinite;
+  padding: 0.6rem 0;
+}
+
+/* ---------- Animated leaderboard (phone) ---------- */
+.leaderboard-list {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  counter-reset: lb;
+}
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: var(--panel-2);
+  border-radius: var(--radius);
+  padding: 0.45rem 0.7rem;
+  margin-bottom: 0.45rem;
+  opacity: 0;
+  transform: translateX(-24px);
+  animation: lb-slide-in 0.45s ease-out forwards;
+}
+.lb-row:nth-child(1) { animation-delay: 0.15s; border: 1px solid var(--accent); }
+.lb-row:nth-child(2) { animation-delay: 0.4s; }
+.lb-row:nth-child(3) { animation-delay: 0.65s; }
+.lb-row:nth-child(4) { animation-delay: 0.9s; }
+.lb-row:nth-child(5) { animation-delay: 1.15s; }
+.lb-row:nth-child(6) { animation-delay: 1.4s; }
+.lb-row.me { outline: 2px solid var(--accent-2); }
+@keyframes lb-slide-in {
+  to { opacity: 1; transform: translateX(0); }
+}
+.lb-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: #fff;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.lb-name {
+  flex: 1;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lb-points {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  color: var(--accent);
+}
+.lb-buzz {
+  font-size: 1.1rem;
+}
+
+/* ---------- Host game screen (TV view during a game) ---------- */
+/* The topbar is hidden while a game runs so the game screen owns the TV. */
+body.in-game .topbar { display: none; }
+body.in-game .container { max-width: 1400px; margin: 1.25rem auto; }
+
+.game-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+/* Cast row: announcer + 3 judges, larger on the game screen. */
+.game-cast-row {
+  grid-template-columns: repeat(4, 1fr);
+}
+.game-cast-row .cast-avatar { padding: 1.2rem 0.6rem; }
+.game-cast-row .cast-face { font-size: 3.2rem; }
+.game-cast-row .cast-name { font-size: 1.1rem; }
+
+.game-tts { margin: 0; }
+
+/* Player response card: shown while the narrator reads a submission so the
+   room can read along. Sits between the TTS panel and the round panel. */
+.response-panel {
+  padding: 1.2rem 1.6rem;
+  border: 2px solid var(--accent);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.01));
+  animation: response-in 0.35s ease;
+}
+@keyframes response-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.response-head {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  margin-bottom: 0.6rem;
+}
+.response-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--accent);
+  background: #1a1a2e;
+}
+.response-name {
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+.response-text {
+  font-size: 1.4rem;
+  line-height: 1.5;
+  margin: 0;
+  color: var(--text);
+}
+/* G-Rated censored gag: red buzzer styling, no submission text shown. */
+.response-panel.censored {
+  border-color: #ff4d4d;
+  background: linear-gradient(135deg, rgba(255, 77, 77, 0.12), rgba(255, 77, 77, 0.04));
+}
+.response-panel.censored .response-name { color: #ff4d4d; }
+.response-panel.censored .response-text {
+  color: #ff4d4d;
+  font-weight: 700;
+}
+/* Scenario playout: narrator's "what would happen if" — distinct from the
+   raw submission so the room knows the story is now playing out. */
+.response-panel.playout {
+  border-color: var(--accent-2);
+  background: linear-gradient(135deg, rgba(120, 90, 255, 0.14), rgba(120, 90, 255, 0.04));
+}
+.response-panel.playout .response-name { color: var(--accent-2); }
+.response-panel.playout .response-text {
+  font-style: italic;
+  color: #e6e0ff;
+}
+
+/* Round panel: the live prompt + countdown, the centerpiece of the screen. */
+.game-screen .round-panel {
+  padding: 2rem 2.5rem;
+  border: 2px solid var(--accent-2);
+}
+.game-screen .round-badge { font-size: 1.1rem; padding: 0.2rem 0.9rem; }
+.game-screen .round-title { font-size: 2.2rem; margin: 0.4rem 0 0.8rem; }
+.game-screen .round-question { font-size: 1.9rem; line-height: 1.45; }
+.game-screen .round-prompt {
+  font-size: 1.25rem;
+  line-height: 1.5;
+  min-height: 0;
+}
+.game-screen .round-timer { margin: 1.2rem 0 0.2rem; }
+.game-screen .timer-bar { height: 14px; }
+.game-screen .timer-seconds { font-size: 1.6rem; }
+
+/* Leaderboard + final scores: bigger rows on the TV. */
+.game-screen .leaderboard-panel,
+.game-screen .final-panel {
+  padding: 1.8rem 2.2rem;
+  border: 2px solid var(--accent);
+}
+.game-screen .leaderboard-panel h2,
+.game-screen .final-panel h2 {
+  font-size: 1.8rem;
+  color: var(--accent);
+  margin-top: 0;
+}
+.game-screen .lb-row {
+  padding: 0.7rem 1rem;
+  margin-bottom: 0.6rem;
+  border-radius: 10px;
+}
+.game-screen .lb-avatar { width: 56px; height: 56px; }
+.game-screen .lb-name { font-size: 1.25rem; }
+.game-screen .lb-points { font-size: 1.3rem; }
+.game-screen .lb-buzz { font-size: 1.5rem; }
+
+/* Final scores: rows reuse the leaderboard row markup (lb-row/lb-medal/
+   lb-avatar/lb-name/lb-points) with a rise-in animation and a winner glow. */
+.final-list .lb-row {
+  transform: translateY(14px);
+  animation-name: final-rise;
+}
+.final-list .lb-row:nth-child(1) { border: 2px solid var(--accent); box-shadow: 0 0 22px rgba(255, 204, 0, 0.35); }
+.final-list .lb-row:nth-child(2) { border: 1px solid #c0c0c0; }
+.final-list .lb-row:nth-child(3) { border: 1px solid #cd7f32; }
+@keyframes final-rise {
+  to { opacity: 1; transform: translateY(0); }
+}
+.lb-medal {
+  font-size: 1.5rem;
+  min-width: 2em;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.game-actions { margin-top: 0.25rem; }
+.game-actions .hint { margin: 0; }
+
+/* ---------- TV sizing for the game screen ---------- */
+body.tv .game-screen { gap: 1.4rem; }
+body.tv .game-cast-row .cast-avatar { padding: 1.5rem 0.8rem; }
+body.tv .game-cast-row .cast-face { font-size: 4rem; }
+body.tv .game-cast-row .cast-name { font-size: 1.3rem; }
+body.tv .game-screen .round-panel { padding: 2.5rem 3rem; }
+body.tv .game-screen .round-title { font-size: 2.8rem; }
+body.tv .game-screen .round-question { font-size: 2.3rem; }
+body.tv .game-screen .round-prompt { font-size: 1.5rem; }
+body.tv .game-screen .response-panel { padding: 1.6rem 2rem; }
+body.tv .game-screen .response-avatar { width: 64px; height: 64px; }
+body.tv .game-screen .response-name { font-size: 1.6rem; }
+body.tv .game-screen .response-text { font-size: 1.7rem; }
+body.tv .game-screen .timer-seconds { font-size: 2rem; }
+body.tv .game-screen .leaderboard-panel h2,
+body.tv .game-screen .final-panel h2 { font-size: 2.2rem; }
+body.tv .game-screen .lb-avatar { width: 68px; height: 68px; }
+body.tv .game-screen .lb-name { font-size: 1.5rem; }
+body.tv .game-screen .lb-points { font-size: 1.6rem; }
+body.tv .lb-medal { font-size: 2rem; }
+body.tv .game-actions .btn { font-size: 1.2rem; }
+body.tv .game-actions .hint { font-size: 1.15rem; }

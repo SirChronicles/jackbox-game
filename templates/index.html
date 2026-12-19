@@ -17,7 +17,8 @@
   </header>
 
   <main class="container">
-    <section class="panel">
+    <!-- ============ LOBBY SCREEN ============ -->
+    <section id="lobby-screen" class="panel">
       <h1>Game Lobby 📺</h1>
 
       <div class="join-banner" id="join-banner">
@@ -54,13 +55,76 @@
       <div class="tts-panel">
         <div id="tts-speaker" class="tts-speaker">—</div>
         <div id="tts-status" class="tts-status">Idle</div>
-        <button id="tts-enable" class="btn btn-start hidden">🔊 Enable Sound</button>
+        <button id="tts-enable" class="btn btn-start tts-enable-btn hidden">🔊 Enable Sound</button>
       </div>
 
       <div class="actions">
         <button id="start-game-btn" class="btn btn-start" disabled>Start Game 🚀</button>
         <button id="reset-lobby-btn" class="btn btn-danger">Reset Lobby</button>
         <p id="start-hint" class="hint">Need at least 2 players to start.</p>
+      </div>
+    </section>
+
+    <!-- ============ GAME SCREEN (host view during a game) ============ -->
+    <section id="game-screen" class="game-screen hidden">
+      <div id="game-cast-row" class="cast-row game-cast-row">
+        <div class="cast-avatar" data-role="narrator">
+          <div class="cast-face">🎙️</div>
+          <div class="cast-name" id="game-cast-name-0">Narrator</div>
+        </div>
+        <div class="cast-avatar" data-role="judge_1">
+          <div class="cast-face">😒</div>
+          <div class="cast-name" id="game-cast-name-1">Simon the Cynic</div>
+        </div>
+        <div class="cast-avatar" data-role="judge_2">
+          <div class="cast-face">🧐</div>
+          <div class="cast-name" id="game-cast-name-2">Professor Pretentious</div>
+        </div>
+        <div class="cast-avatar" data-role="judge_3">
+          <div class="cast-face">🃏</div>
+          <div class="cast-name" id="game-cast-name-3">Captain Chaos</div>
+        </div>
+      </div>
+
+      <div class="tts-panel game-tts">
+        <div id="game-tts-speaker" class="tts-speaker">—</div>
+        <div id="game-tts-status" class="tts-status">Idle</div>
+        <button id="game-tts-enable" class="btn btn-start tts-enable-btn hidden">🔊 Enable Sound</button>
+        <button id="game-tts-skip" class="btn btn-secondary tts-skip-btn">⏭ Skip Audio</button>
+      </div>
+
+      <section id="response-panel" class="panel response-panel hidden">
+        <div class="response-head">
+          <img id="response-avatar" class="response-avatar" alt="Player portrait">
+          <div id="response-name" class="response-name"></div>
+        </div>
+        <p id="response-text" class="response-text"></p>
+      </section>
+
+      <section id="round-panel" class="panel round-panel">
+        <div id="round-badge" class="badge round-badge"></div>
+        <h2 id="round-title" class="round-title"></h2>
+        <p id="round-question" class="round-question"></p>
+        <p id="round-prompt" class="round-prompt"></p>
+        <div id="round-timer" class="round-timer">
+          <div class="timer-bar"><div id="timer-fill" class="timer-fill"></div></div>
+          <span id="timer-seconds" class="timer-seconds"></span>
+        </div>
+      </section>
+
+      <section id="leaderboard-panel" class="panel leaderboard-panel hidden">
+        <h2>🏆 Leaderboard</h2>
+        <ol id="leaderboard-list" class="leaderboard-list"></ol>
+      </section>
+
+      <section id="final-panel" class="panel final-panel hidden">
+        <h2>🏁 Final Scores</h2>
+        <ol id="final-list" class="leaderboard-list"></ol>
+      </section>
+
+      <div class="actions game-actions">
+        <button id="game-reset-btn" class="btn btn-danger">Reset Game</button>
+        <p id="game-hint" class="hint"></p>
       </div>
     </section>
   </main>

@@ -68,6 +68,30 @@
       <div id="game-started-banner" class="started-banner hidden">
         🚀 Game starting! Head to the big screen.
       </div>
+
+      <section id="round-panel" class="hidden">
+        <div id="round-phase-badge" class="badge round-badge"></div>
+        <h1 id="round-title" class="round-title"></h1>
+        <p id="round-prompt" class="round-prompt"></p>
+        <div id="round-timer" class="round-timer hidden">
+          <div class="timer-bar"><div id="timer-fill" class="timer-fill"></div></div>
+          <span id="timer-seconds" class="timer-seconds"></span>
+        </div>
+        <textarea id="round-answer" class="round-answer" rows="4" maxlength="500"
+          placeholder="Write your answer…"></textarea>
+        <button id="round-submit-btn" class="btn btn-primary btn-block">Lock In 🔒</button>
+        <p id="round-submitted-note" class="submitted-note hidden">
+          ✅ Locked in! Waiting for the other players…
+        </p>
+        <div id="round-judging-note" class="judging-note hidden">
+          ⚖️ The judges are deliberating… watch the TV!
+        </div>
+        <div id="round-leaderboard" class="hidden">
+          <h2>🏆 Scoreboard</h2>
+          <ol id="leaderboard-list" class="leaderboard-list"></ol>
+        </div>
+      </section>
+
       <button id="reset-player-btn" class="btn-link reset-link">Start fresh (new name &amp; portrait)</button>
     </section>
   </main>
