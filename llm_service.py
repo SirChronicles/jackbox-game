@@ -310,27 +310,29 @@ def _normalize_score(value) -> int:
 
 
 def _normalize_judging(data: dict, raw: str) -> dict:
-    """Normalize a judging response, tolerating Gemma 4's key-name drift.
-
-    Maps common aliases onto the canonical STANDARD_JUDGING_SCHEMA keys and
-    logs the raw response whenever normalization was needed so it can be
-    inspected in `docker logs`.
-    """
+    """Normalize a judging response, tolerating Gemma 4's key-name drift."""
     normalized = dict(data)
     changed = False
 
-    # Top-level judgments list: player_judgments / judgments / players / results.
     judgments = _first_key(data, ("player_judgments", "judgments", "players", "results"))
     if isinstance(judgments, list):
         normalized["player_judgments"] = judgments
         changed = changed or "player_judgments" not in data
 
-    # Per-player judge list + critique/score/judge_id aliases.
     norm_players = []
     for j in normalized.get("player_judgments", []):
         if not isinstance(j, dict):
             continue
         nj = dict(j)
+        playout = _first_key(
+            j,
+            ("scenario_playout", "playout", "outcome", "consequence", "narrator_outcome", "what_happens"),
+            "",
+        )
+        nj["scenario_playout"] = _clean_text(str(playout), 400)
+        if "scenario_playout" not in j and playout:
+            changed = True
+
         reviews = _first_key(j, ("judge_reviews", "judges", "reviews", "critiques"))
         if isinstance(reviews, list):
             norm_reviews = []
@@ -368,7 +370,6 @@ def _normalize_judging(data: dict, raw: str) -> dict:
             flush=True,
         )
     return normalized
-
 
 async def generate_round_scenario(config: GameConfig, round_number: int) -> dict:
     """Structured scenario for a Text Round — always a real LLM call.
@@ -541,7 +542,19 @@ async def judge_round(
             f'[player_id="{entry["player_id"]}"] {entry["player_name"]}: '
             + (f'"{text}"' if text else "(submitted nothing — they did nothing)")
         )
-    lines.append(JUDGING_JSON_TEMPLATE)
+    first_pid = entries[0]["player_id"] if entries else "p1"
+    first_name = entries[0]["player_name"] if entries else "Alice"
+    dynamic_template = (
+        'Respond with ONLY a single-line JSON object using exactly these keys: '
+        '{"narrator_intro": "A short intro line for the TV.", '
+        f'"player_judgments": [{{"player_id": "{first_pid}", "player_name": "{first_name}", "censored_by_g_rated": false, '
+        '"scenario_playout": "What would actually happen if this player did what they wrote.", '
+        '"judge_reviews": [{"judge_id": "judge_1", "spoken_critique": "Short spoken critique.", "score": 8, "interrupt": false}, '
+        '{"judge_id": "judge_2", "spoken_critique": "Short spoken critique.", "score": 7, "interrupt": true}, '
+        '{"judge_id": "judge_3", "spoken_critique": "Short spoken critique.", "score": 9, "interrupt": false}]}], '
+        '"narrator_outro": "A short outro line for the TV."}'
+    )
+    lines.append(dynamic_template)
     payload = build_ollama_json_payload(config, system, "\n".join(lines), STANDARD_JUDGING_SCHEMA)
     data, raw = await llm_json_call(config, payload)
     if not isinstance(data, dict):
@@ -554,41 +567,64 @@ async def judge_round(
         )
         data = {}
     else:
-        # Tolerate Gemma 4's key-name drift (judgments/judges/critique/score...).
         data = _normalize_judging(data, raw)
 
     judgments = []
-    if isinstance(data.get("player_judgments"), list):
-        by_id = {j.get("player_id"): j for j in data["player_judgments"] if isinstance(j, dict)}
-        for entry in entries:
-            j = by_id.get(entry["player_id"])
-            if not j or not isinstance(j.get("judge_reviews"), list):
+    raw_list = [j for j in data.get("player_judgments", []) if isinstance(j, dict)]
+    used_indices = set()
+
+    for idx, entry in enumerate(entries):
+        matched_idx = None
+        # 1. Exact player_id match
+        for i, j in enumerate(raw_list):
+            if i not in used_indices and str(j.get("player_id", "")).strip() == entry["player_id"]:
+                matched_idx = i
+                break
+        # 2. Case-insensitive player_name / nickname match
+        if matched_idx is None:
+            target_name = entry["player_name"].strip().lower()
+            for i, j in enumerate(raw_list):
+                cand_name = str(j.get("player_name") or j.get("name") or j.get("nickname") or "").strip().lower()
+                if i not in used_indices and cand_name and cand_name == target_name:
+                    matched_idx = i
+                    break
+        # 3. Positional fallback (same order as prompt)
+        if matched_idx is None and idx < len(raw_list) and idx not in used_indices:
+            matched_idx = idx
+
+        if matched_idx is None:
+            continue
+        j = raw_list[matched_idx]
+        if not isinstance(j.get("judge_reviews"), list):
+            continue
+        used_indices.add(matched_idx)
+
+        reviews = []
+        for r in j.get("judge_reviews", [])[:3]:
+            if not isinstance(r, dict):
                 continue
-            reviews = []
-            for r in j.get("judge_reviews", [])[:3]:
-                if not isinstance(r, dict):
-                    continue
-                jid = r.get("judge_id")
-                if jid not in ("judge_1", "judge_2", "judge_3"):
-                    jid = f"judge_{len(reviews) + 1}"
-                reviews.append(
-                    {
-                        "judge_id": jid,
-                        "spoken_critique": _clean_text(str(r.get("spoken_critique", "")), 200),
-                        "score": _clamp_score(r.get("score")),
-                        "interrupt": bool(r.get("interrupt", False)),
-                    }
-                )
-            if reviews:
-                judgments.append(
-                    {
-                        "player_id": entry["player_id"],
-                        "player_name": entry["player_name"],
-                        "censored_by_g_rated": bool(j.get("censored_by_g_rated", False)),
-                        "scenario_playout": _clean_text(str(j.get("scenario_playout", "")), 400),
-                        "judge_reviews": reviews,
-                    }
-                )
+            jid = r.get("judge_id")
+            if jid not in ("judge_1", "judge_2", "judge_3"):
+                jid = f"judge_{len(reviews) + 1}"
+            reviews.append(
+                {
+                    "judge_id": jid,
+                    "spoken_critique": _clean_text(str(r.get("spoken_critique", "")), 200),
+                    "score": _clamp_score(r.get("score")),
+                    "interrupt": bool(r.get("interrupt", False)),
+                }
+            )
+        if reviews:
+            judgments.append(
+                {
+                    "player_id": entry["player_id"],
+                    "player_name": entry["player_name"],
+                    "censored_by_g_rated": bool(j.get("censored_by_g_rated", False)),
+                    "scenario_playout": _clean_text(str(j.get("scenario_playout", "")), 400),
+                    "judge_reviews": reviews,
+                }
+            )
+
     if len(judgments) != len(entries):
         # LLM returned incomplete judgments: fill in missing players with
         # empty critiques and 0 scores so the game can still progress.

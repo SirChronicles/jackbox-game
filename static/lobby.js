@@ -497,29 +497,30 @@
         highlightSpeaker(item.role);
         updateResponse(item);
         const next = audioQueue[0];
+        const canPairInterrupt =
+          item.role &&
+          item.role.startsWith("judge_") &&
+          next &&
+          next.interrupt &&
+          next.role &&
+          next.role.startsWith("judge_");
+
         if (item.interrupt) {
-          // Standalone interrupt (no normal clip to pair with): play it on top
-          // of whatever is on air, then hold the slot until it ends.
           await playInterrupt(item);
           while (interruptClip && !interruptClip.done) {
             await new Promise((r) => setTimeout(r, 50));
           }
-        } else if (next && next.interrupt) {
-          // This line is immediately followed by an interrupting judge: play
-          // them as a pair so the judge cuts in near the tail (the argument),
-          // instead of firing the interrupt at the very start of the show.
+        } else if (canPairInterrupt) {
           audioQueue.shift();
           await playPair(item, next);
         } else {
           await playItem(item);
-          // Keep the single slot held while an interrupt clip still talks over it.
           while (interruptClip && audioQueue.length > 0 && !interruptClip.done) {
             await new Promise((r) => setTimeout(r, 50));
           }
         }
-        // 1s of silence between lines so the voices don't run together.
         if (audioQueue.length > 0) {
-          await new Promise((r) => setTimeout(r, 1000));
+          await new Promise((r) => setTimeout(r, 600));
         }
       }
     } finally {
@@ -530,22 +531,13 @@
       ttsEls().status.textContent = "Idle";
       highlightSpeaker(null);
       hideResponse();
-      // The whole show is silent now: tell the server so it can reveal the
-      // scoreboard and start the next round.
       if (activeShowId && ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "tts_done", data: { show_id: activeShowId } }));
         activeShowId = null;
       }
-      // The announcer is fully silent (this covers the round's narrator_setup
-      // read-aloud too, which has no show_id). The server uses this to hold
-      // the judging show until the narrator has finished speaking. We include
-      // the phase we're in so the server can ignore stale queue-empties from
-      // a previous round's show (which arrive while we're still in
-      // "leaderboard"/"finished", before the new round's judging state lands).
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "tts_queue_empty", data: { phase: currentPhase } }));
       }
-      // Something may have queued while we were idle/blocked: run it now.
       if (audioQueue.length > 0) pumpQueue();
     }
   }
@@ -605,7 +597,7 @@
       const check = () => {
         if (fired || mainAudio.paused || mainAudio.ended) return;
         const d = mainAudio.duration;
-        if (d && isFinite(d) && d > 0 ? mainAudio.currentTime >= d * 0.7 : mainAudio.currentTime >= 1.5) {
+        if (d && isFinite(d) && d > 2.0 && mainAudio.currentTime >= d - 1.1) {
           fire();
         }
       };
