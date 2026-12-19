@@ -4,6 +4,7 @@ import os
 import random
 import string
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List
 
@@ -16,6 +17,13 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnected
 
 from announcer import joke_message, join_roast_message, welcome_message
+from llm_service import (
+    RECENT_LINES_LIMIT,
+    build_judging_speak_batch,
+    generate_round_scenario,
+    generate_score_commentary,
+    judge_round,
+)
 from schemas import GameConfig, TTSRequest
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -198,6 +206,152 @@ async def broadcast(room_code: str, message: dict) -> None:
             pass
 
 
+# ---------------------------------------------------------------------------
+# Game state (Milestone 2: Text Rounds 1, 3, 5 + 3-judge panel)
+#
+# One GameSession per room. The session survives player refreshes/reconnects:
+# the active round prompt, timer, and submissions live here, and every
+# reconnecting client is re-sent the current state via build_state_message().
+# ---------------------------------------------------------------------------
+
+TEXT_ROUND_NUMBERS = [1, 3, 5]  # Milestone 2; 2, 4, 6 arrive in Milestone 3
+LEADERBOARD_HOLD_SECONDS = 12.0
+# Safety net: if the TV never reports the judging show finished (tab closed,
+# TTS host down, autoplay blocked), reveal the scoreboard anyway after this.
+TTS_SHOW_TIMEOUT_SECONDS = 180.0
+# Safety net: if the TV never reports the narrator's setup read-aloud finished
+# (tab closed, TTS host down), start the judging show anyway after this.
+NARRATOR_DONE_TIMEOUT_SECONDS = 90.0
+# Safety net: if the TV never reports the narrator's setup read-aloud finished,
+# start the round timer anyway after this so the phones aren't held hostage.
+NARRATOR_READALOUD_TIMEOUT_SECONDS = 90.0
+
+
+class GameSession:
+    def __init__(self, room_code: str):
+        self.room_code = room_code
+        self.phase = "idle"  # idle | prompt | judging | leaderboard | finished
+        self.rounds: List[int] = []
+        self.round_index = 0
+        self.current_round = None
+        self.scenario = None
+        self.submissions: Dict[str, dict] = {}  # player_id -> {"text", "submitted_at"}
+        self.timer_deadline = 0.0
+        self.scores: Dict[str, int] = {}
+        self.leaderboard = None
+        self.timer_task: asyncio.Task | None = None
+        self.finished = False
+        # Judging-show TTS completion: the TV echoes tts_done when its audio
+        # queue drains; _run_judging awaits this before revealing scores.
+        self.show_id: str | None = None
+        self.tts_done_event: asyncio.Event | None = None
+        # Narrator setup read-aloud completion: the TV echoes tts_queue_empty
+        # once the round's narrator_setup line has finished. _run_judging
+        # awaits this before queuing the judging show so the show never starts
+        # while the scenario is still on air.
+        self.narrator_done_event: asyncio.Event | None = None
+        # Set once the TV echoes show_received for the judging show batch.
+        # Gates the show_id-agnostic tts_queue_empty fallback so a stale
+        # queue-empty from the narrator setup can't unblock judging early.
+        self.show_in_flight = False
+        # Set once the leaderboard has been revealed (phase "judging" but the
+        # scoreboard is on screen while the narrator's closing commentary
+        # plays). build_state_message uses this to expose the leaderboard.
+        self.leaderboard_revealed = False
+        # Set once the round's narrator_setup speak message has been queued.
+        # Gates narrator_done_event so a stale tts_queue_empty from the
+        # previous round's show can't unblock the judging task early.
+        self.narrator_setup_queued = False
+        # Commentary (closing narrator line) completion: set when the TV's
+        # queue drains after the commentary is queued. _run_judging awaits
+        # this before advancing. commentary_in_flight gates it so a stale
+        # queue-empty from the show can't unblock it early.
+        self.commentary_done_event: asyncio.Event | None = None
+        self.commentary_in_flight = False
+        # Rolling list of the last N spoken judge critiques, handed to the LLM
+        # with a strict "never repeat/paraphrase/reuse" rule so the panel stops
+        # sounding like the same voice every round. Cleared on a new game.
+        self.recent_judge_lines: List[str] = []
+
+    def cancel_timer(self) -> None:
+        if self.timer_task is not None:
+            self.timer_task.cancel()
+            self.timer_task = None
+
+    def reset(self) -> None:
+        self.cancel_timer()
+        self.phase = "idle"
+        self.rounds = []
+        self.round_index = 0
+        self.current_round = None
+        self.scenario = None
+        self.submissions = {}
+        self.timer_deadline = 0.0
+        self.scores = {}
+        self.leaderboard = None
+        self.finished = False
+        # Wake any judging task blocked on the show's tts_done so it bails out
+        # (it re-checks the phase and returns) instead of waiting the timeout.
+        if self.tts_done_event is not None:
+            self.tts_done_event.set()
+        self.show_id = None
+        self.tts_done_event = None
+        if self.narrator_done_event is not None:
+            self.narrator_done_event.set()
+        self.narrator_done_event = None
+        self.show_in_flight = False
+        self.leaderboard_revealed = False
+        self.narrator_setup_queued = False
+        if self.commentary_done_event is not None:
+            self.commentary_done_event.set()
+        self.commentary_done_event = None
+        self.commentary_in_flight = False
+        self.recent_judge_lines = []
+
+
+game_sessions: Dict[str, GameSession] = {}
+
+
+def get_session(room_code: str) -> GameSession:
+    session = game_sessions.get(room_code)
+    if session is None:
+        session = game_sessions[room_code] = GameSession(room_code)
+    return session
+
+
+def build_state_message(room_code: str) -> dict:
+    """Full game state for a (re)connecting client: phase, active round,
+    timer, and the player's own submission so a mid-round refresh resumes
+    exactly where it left off."""
+    session = get_session(room_code)
+    cfg = load_config()
+    msg = {
+        "type": "game_state",
+        "room_code": room_code,
+        "phase": session.phase,
+        "rounds": session.rounds,
+        "round_index": session.round_index,
+        "current_round": session.current_round,
+        "scenario": session.scenario,
+        "round_timer_seconds": cfg.round_timer_seconds,
+        "timer_deadline": session.timer_deadline,
+        "scores": session.scores,
+        # Only expose the leaderboard once the judging show has finished and
+        # the phase has moved on — never while the judges are still talking.
+        "leaderboard": session.leaderboard if session.phase in ("leaderboard", "finished") else None,
+        "grated_mode": cfg.grated_mode,
+    }
+    return msg
+
+
+def build_my_state_message(room_code: str, player_id: str) -> dict:
+    """game_state plus this player's own submission (for /play phones)."""
+    msg = build_state_message(room_code)
+    sub = get_session(room_code).submissions.get(player_id)
+    msg["my_submission"] = sub["text"] if sub else None
+    return msg
+
+
 # Background joke loops: one per active room, only run while the game is waiting.
 JOKE_MIN_GAP = 25.0
 JOKE_MAX_GAP = 45.0
@@ -258,6 +412,308 @@ async def _broadcast_soon(room_code: str, make_message) -> None:
         pass
 
 
+# ---------------------------------------------------------------------------
+# Game flow: Start Game -> Text Rounds 1/3/5 -> 3-judge panel -> leaderboard
+# ---------------------------------------------------------------------------
+
+
+def _leaderboard_rows(session: GameSession) -> List[dict]:
+    players = room_players.get(session.room_code, [])
+    rows = [
+        {
+            "player_id": p.get("player_id"),
+            "nickname": p.get("nickname"),
+            "avatar": p.get("avatar"),
+            "score": session.scores.get(p.get("player_id"), 0),
+        }
+        for p in players
+    ]
+    rows.sort(key=lambda r: r["score"], reverse=True)
+    for i, row in enumerate(rows):
+        row["rank"] = i + 1
+    return rows
+
+
+async def _round_timer(room_code: str) -> None:
+    """Countdown for the active prompt phase; ends the round at 0."""
+    session = get_session(room_code)
+    try:
+        while session.phase == "prompt":
+            remaining = session.timer_deadline / 1000 - time.time()
+            if remaining <= 0:
+                await _end_prompt_phase(room_code)
+                return
+            await asyncio.sleep(min(1.0, max(remaining, 0.1)))
+    except asyncio.CancelledError:
+        return
+
+
+async def _end_prompt_phase(room_code: str) -> None:
+    """Timer hit 0 (or everyone submitted): move to judging."""
+    session = get_session(room_code)
+    if session.phase != "prompt":
+        return
+    session.cancel_timer()
+    session.phase = "judging"
+    await broadcast(room_code, build_state_message(room_code))
+    spawn_background(_run_judging(room_code))
+
+
+async def _run_judging(room_code: str) -> None:
+    """Batch-judge the round, queue the announcer show, WAIT for the TV to
+    finish speaking it (tts_done), then reveal the animated leaderboard and
+    advance to the next round.
+
+    Sequence:
+      1. Wait for the narrator's setup read-aloud to finish (the show must
+         never start while the scenario is still on air).
+      2. Queue the judging show (intro, reveals, playouts, judges, outro).
+      3. Wait for the show to finish (tts_done).
+      4. Reveal the animated leaderboard.
+      5. Queue the narrator's closing commentary as a standalone line and
+         wait for the queue to drain — the scoreboard is on screen the whole
+         time the commentary plays (scores + commentary simultaneously).
+      6. Hold the leaderboard, then advance to the next round.
+
+    If the TV is offline, the waits are skipped (the audio can't play anyway)
+    so the game keeps moving for the phones.
+    """
+    session = get_session(room_code)
+    cfg = load_config()
+    players = room_players.get(room_code, [])
+    entries = [
+        {
+            "player_id": p.get("player_id"),
+            "player_name": p.get("nickname") or "Player",
+            "text": session.submissions.get(p.get("player_id"), {}).get("text", ""),
+        }
+        for p in players
+    ]
+    if not entries:
+        session.phase = "idle"
+        await broadcast(room_code, build_state_message(room_code))
+        return
+
+    tv_online = bool(room_connections.get(room_code))
+
+    # 1) Hold the show until the narrator has finished reading the setup.
+    # A timeout is the safety net if the TV tab is closed / TTS host is down.
+    if session.narrator_done_event is not None and tv_online:
+        try:
+            await asyncio.wait_for(
+                session.narrator_done_event.wait(), timeout=NARRATOR_DONE_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            return
+    if session.phase != "judging":
+        return
+
+    judgment = await judge_round(
+        cfg, session.current_round, entries, session.scenario,
+        recent_judge_lines=session.recent_judge_lines,
+    )
+
+    # Feed the anti-repetition memory: remember every critique the judges
+    # actually spoke this round (capped at the last 20) so the next round's
+    # prompt can forbid reusing them.
+    for j in judgment["player_judgments"]:
+        for r in j["judge_reviews"]:
+            line = (r.get("spoken_critique") or "").strip()
+            if line:
+                session.recent_judge_lines.append(line)
+    if len(session.recent_judge_lines) > RECENT_LINES_LIMIT:
+        session.recent_judge_lines = session.recent_judge_lines[-RECENT_LINES_LIMIT:]
+
+    # Scale 0-10 judge scores to 0-1000 points and add to cumulative totals.
+    for pid, points in judgment["round_points"].items():
+        session.scores[pid] = session.scores.get(pid, 0) + points
+
+    # Build the leaderboard now (scores are final); it is revealed in step 4.
+    session.leaderboard = {
+        "round": session.current_round,
+        "rows": _leaderboard_rows(session),
+        "round_points": judgment["round_points"],
+        "censored": judgment["censored"],
+    }
+
+    # Generate the closing commentary in parallel with the show so it's ready
+    # the moment the show ends (no dead air between the outro and the reveal).
+    names = {p.get("player_id"): p.get("nickname") or "Player" for p in players}
+    commentary_task = asyncio.create_task(
+        generate_score_commentary(
+            cfg, session.current_round, judgment["round_points"], session.scores, names
+        )
+    )
+
+    # 2) Queue the judging show through the existing TTS pipeline. The TV
+    # echoes tts_done (with this show_id) once its audio queue drains.
+    show_id = f"show_{session.current_round}_{int(time.time() * 1000)}"
+    session.show_id = show_id
+    session.tts_done_event = asyncio.Event()
+    batch = build_judging_speak_batch(cfg, judgment, entries, show_id)
+    await broadcast(room_code, batch)
+
+    # 3) Wait for the TV to finish the show (skipped when the TV is offline —
+    # the audio can't play anyway, so the phones shouldn't wait for it).
+    if tv_online:
+        try:
+            await asyncio.wait_for(session.tts_done_event.wait(), timeout=TTS_SHOW_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            commentary_task.cancel()
+            return
+
+    # A reset (or any other phase change) may have happened while we waited:
+    # don't reveal a leaderboard on a session that's no longer judging.
+    if session.phase != "judging":
+        commentary_task.cancel()
+        return
+
+    # 4) Reveal the animated leaderboard NOW — the closing commentary plays
+    # over it, so the room sees the scores while the narrator talks.
+    session.phase = "leaderboard"
+    session.leaderboard_revealed = True
+    await broadcast(room_code, build_state_message(room_code))
+
+    # 5) Queue the commentary as a standalone line (no show_id) and wait for
+    # the TV's queue to drain before advancing. Skipped when the TV is offline.
+    narrator = cfg.cast_cards[0] if cfg.cast_cards else None
+    try:
+        commentary = await commentary_task
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        commentary = ""
+    if commentary and tv_online:
+        session.commentary_done_event = asyncio.Event()
+        session.commentary_in_flight = True
+        await broadcast(
+            room_code,
+            {
+                "type": "speak",
+                "role": "narrator",
+                "speaker_name": narrator.name if narrator else "Announcer",
+                "voice": narrator.voice if narrator else "bm_george",
+                "text": commentary,
+            },
+        )
+        try:
+            await asyncio.wait_for(
+                session.commentary_done_event.wait(), timeout=TTS_SHOW_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            return
+
+    if session.phase != "leaderboard":
+        return
+
+    # 6) Hold the animated leaderboard, then advance to the next round.
+    try:
+        await asyncio.sleep(LEADERBOARD_HOLD_SECONDS)
+    except asyncio.CancelledError:
+        return
+    await _advance_round(room_code)
+
+
+async def _advance_round(room_code: str) -> None:
+    session = get_session(room_code)
+    if session.phase != "leaderboard":
+        return
+    session.round_index += 1
+    if session.round_index >= len(session.rounds):
+        session.phase = "finished"
+        session.leaderboard = {
+            "round": None,
+            "rows": _leaderboard_rows(session),
+            "round_points": {},
+            "censored": {},
+            "final": True,
+        }
+        await broadcast(room_code, build_state_message(room_code))
+        return
+    await _start_round(room_code)
+
+
+async def _start_round(room_code: str) -> None:
+    session = get_session(room_code)
+    cfg = load_config()
+    round_number = session.rounds[session.round_index]
+    session.current_round = round_number
+    session.submissions = {}
+    session.leaderboard = None
+    session.phase = "prompt"
+
+    scenario = await generate_round_scenario(cfg, round_number)
+    session.scenario = scenario
+    # Timer is held (deadline 0) until the narrator finishes reading the
+    # setup, so the countdown never races the read-aloud.
+    session.timer_deadline = 0.0
+
+    # Narrator reads the setup out loud on the TV. The judging task awaits
+    # narrator_done_event (set when the TV echoes tts_queue_empty) before
+    # queuing the show, so the show never starts while the scenario is still
+    # on air. The round timer is ALSO held until the read-aloud finishes —
+    # the phones see the prompt but the countdown only starts once the
+    # narrator is done talking.
+    session.narrator_done_event = asyncio.Event()
+    session.narrator_setup_queued = False
+    narrator = cfg.cast_cards[0] if cfg.cast_cards else None
+    await broadcast(
+        room_code,
+        {
+            "type": "speak",
+            "role": "narrator",
+            "speaker_name": narrator.name if narrator else "Announcer",
+            "voice": narrator.voice if narrator else "bm_george",
+            "text": f"Round {round_number}: {scenario['round_title']}. {scenario['narrator_setup']}",
+        },
+    )
+    session.narrator_setup_queued = True
+    await broadcast(room_code, build_state_message(room_code))
+
+    # Hold the timer until the narrator's read-aloud finishes (or the TV is
+    # offline / never reports back — the timeout keeps the game moving).
+    tv_online = bool(room_connections.get(room_code))
+    if tv_online:
+        try:
+            await asyncio.wait_for(
+                session.narrator_done_event.wait(),
+                timeout=NARRATOR_READALOUD_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            return
+    if session.phase != "prompt":
+        return
+
+    session.timer_deadline = int(time.time() * 1000) + cfg.round_timer_seconds * 1000
+    await broadcast(room_code, build_state_message(room_code))
+    session.timer_task = asyncio.create_task(_round_timer(room_code))
+
+
+async def start_game_flow(room_code: str) -> None:
+    """Kick off the round sequence for every enabled Text Round (1, 3, 5)."""
+    session = get_session(room_code)
+    cfg = load_config()
+    enabled = cfg.rounds_enabled or []
+    session.rounds = [n for n in TEXT_ROUND_NUMBERS if n - 1 < len(enabled) and enabled[n - 1]]
+    if not session.rounds:
+        session.rounds = list(TEXT_ROUND_NUMBERS)
+    session.round_index = 0
+    session.scores = {}
+    session.finished = False
+    # Fresh game: the anti-repetition memory starts empty so round 1's judges
+    # aren't constrained by the previous game's lines.
+    session.recent_judge_lines = []
+    await _start_round(room_code)
+
+
 @app.websocket("/ws/lobby/{room_code}")
 async def lobby_ws(websocket: WebSocket, room_code: str):
     await websocket.accept()
@@ -267,6 +723,12 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
     room_ws_owner.setdefault(room_code, {})
 
     await websocket.send_json(build_room_update(room_code))
+
+    # A TV that (re)loads mid-game needs the live round state to restore the
+    # game screen (round panel, timer, scoreboard). Phones ignore this until
+    # they join, so it's safe to send to every new connection.
+    if load_config().game_started:
+        await websocket.send_json(build_state_message(room_code))
 
     # First viewer of the room gets the announcer's opening line.
     if len(room_connections[room_code]) == 1 and not room_players.get(room_code):
@@ -315,6 +777,10 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                             pass
                 room_ws_owner[room_code][websocket] = player_id
                 await broadcast(room_code, build_room_update(room_code))
+                # If a game is in progress, hand the (re)connecting phone the
+                # live round state so a mid-round refresh resumes seamlessly.
+                if load_config().game_started:
+                    await websocket.send_json(build_my_state_message(room_code, player_id))
                 if is_new:
                     cfg = load_config()
                     if not cfg.game_started:
@@ -354,7 +820,10 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
             elif msg_type == "reset":
                 # Host-side: wipe all players and game state for a fresh round.
                 room_players[room_code] = []
-                for w in list(room_ws_owner[room_code]):
+                get_session(room_code).reset()
+                # Tell EVERY connection (TV included — it never joins as a
+                # player) to clear its round/leaderboard panels and audio queue.
+                for w in list(room_connections[room_code]):
                     try:
                         await w.send_json({"type": "lobby_reset"})
                     except Exception:
@@ -386,8 +855,102 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                         room_code,
                         {"type": "game_started", "room_code": room_code, "config": load_config().model_dump()},
                     )
+                    # Kick off the Text Round sequence (1, 3, 5) in the background:
+                    # the first LLM scenario call can take a while and must not
+                    # block this socket's receive loop.
+                    spawn_background(start_game_flow(room_code))
+            elif msg_type == "submit":
+                # Player text submission for the active Text Round.
+                payload = data.get("data", data)
+                player_id = room_ws_owner.get(room_code, {}).get(websocket)
+                session = get_session(room_code)
+                if player_id and session.phase == "prompt":
+                    text = str(payload.get("text", "")).strip()[:500]
+                    if text and player_id not in session.submissions:
+                        session.submissions[player_id] = {
+                            "text": text,
+                            "submitted_at": time.time(),
+                        }
+                        await websocket.send_json(
+                            {"type": "submission_received", "player_id": player_id}
+                        )
+                        # Everyone in (and connected to) the room submitted:
+                        # end the round early and go straight to judging.
+                        connected = [
+                            p.get("player_id")
+                            for p in room_players.get(room_code, [])
+                            if p.get("connected")
+                        ]
+                        if connected and all(pid in session.submissions for pid in connected):
+                            await _end_prompt_phase(room_code)
             elif msg_type == "ping":
                 await websocket.send_json({"type": "pong"})
+            elif msg_type == "tts_done":
+                # TV reports its audio queue has drained for a given show.
+                # Signal the judging task so it can reveal the leaderboard and
+                # advance — but only if this is the show it's waiting on.
+                payload = data.get("data", data)
+                show_id = str(payload.get("show_id", ""))
+                session = get_session(room_code)
+                if (
+                    session.tts_done_event is not None
+                    and session.show_id
+                    and show_id == session.show_id
+                    and not session.tts_done_event.is_set()
+                ):
+                    session.tts_done_event.set()
+            elif msg_type == "show_received":
+                # TV echo: it has actually received and queued the judging
+                # show batch. Only from this moment on is a show_id-agnostic
+                # tts_queue_empty allowed to unblock the judging task — a
+                # stale tts_queue_empty from the round's narrator_setup
+                # read-aloud (which arrives before the show is even queued)
+                # must never reveal the leaderboard early.
+                payload = data.get("data", data)
+                show_id = str(payload.get("show_id", ""))
+                session = get_session(room_code)
+                if session.show_id and show_id == session.show_id:
+                    session.show_in_flight = True
+            elif msg_type == "tts_queue_empty":
+                # TV reports its ENTIRE audio queue is now empty, along with
+                # the game phase it's currently in. Three uses:
+                # 1) narrator_done_event: the round's narrator_setup
+                #    read-aloud has finished (it has no show_id). _run_judging
+                #    awaits this before queuing the show so the show never
+                #    starts while the scenario is still on air. Gated on
+                #    narrator_setup_queued (a stale queue-empty from the
+                #    previous round's show arrives before this round starts)
+                #    and on the client's phase (prompt/judging).
+                # 2) tts_done_event fallback: only honored once the TV has
+                #    confirmed it received the show batch (show_in_flight).
+                # 3) commentary_done_event: the closing commentary (queued
+                #    after the leaderboard reveal) has finished. Gated on
+                #    commentary_in_flight AND phase=="leaderboard" — the
+                #    stale queue-empty from the show drain arrives while the
+                #    client is still in "judging" and must not unblock it.
+                payload = data.get("data", data)
+                client_phase = str(payload.get("phase", ""))
+                session = get_session(room_code)
+                if (
+                    session.narrator_setup_queued
+                    and client_phase in ("prompt", "judging")
+                    and session.narrator_done_event is not None
+                    and not session.narrator_done_event.is_set()
+                ):
+                    session.narrator_done_event.set()
+                if (
+                    session.tts_done_event is not None
+                    and session.show_in_flight
+                    and not session.tts_done_event.is_set()
+                ):
+                    session.tts_done_event.set()
+                if (
+                    session.commentary_done_event is not None
+                    and session.commentary_in_flight
+                    and client_phase == "leaderboard"
+                    and not session.commentary_done_event.is_set()
+                ):
+                    session.commentary_done_event.set()
     except (WebSocketDisconnect, WebSocketDisconnected):
         # WebSocketDisconnect: the client closed. WebSocketDisconnected: the
         # socket was closed underneath us (e.g. a stale duplicate connection was
@@ -407,12 +970,24 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                 if p.get("player_id") == player_id:
                     p["connected"] = False
                     break
+            # A leaver may have been the last unsubmitted player: if everyone
+            # still connected has submitted, end the round early.
+            session = get_session(room_code)
+            if session.phase == "prompt":
+                connected = [
+                    p.get("player_id")
+                    for p in room_players.get(room_code, [])
+                    if p.get("connected")
+                ]
+                if connected and all(pid in session.submissions for pid in connected):
+                    await _end_prompt_phase(room_code)
         still_seated = bool(room_players.get(room_code))
         if not conns and not still_seated:
             room_connections.pop(room_code, None)
             room_players.pop(room_code, None)
             room_ws_owner.pop(room_code, None)
             stop_joke_loop(room_code)
+            get_session(room_code).reset()
             # Nobody left in the room: reset the game so the host can start a new one.
             cfg = load_config()
             if cfg.game_started:

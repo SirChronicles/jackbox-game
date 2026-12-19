@@ -88,6 +88,15 @@ STANDARD_JUDGING_SCHEMA = {
                     "player_id": {"type": "string"},
                     "player_name": {"type": "string"},
                     "censored_by_g_rated": {"type": "boolean"},
+                    "scenario_playout": {
+                        "type": "string",
+                        "description": (
+                            "50-100 words from the Narrator: a comedic 'what would actually happen' "
+                            "play-out of the round's scenario if this player did exactly what they wrote. "
+                            "If they submitted nothing, play out the funny consequences of them doing "
+                            "nothing at all. Spoken style, no stage directions, no quotes."
+                        ),
+                    },
                     "judge_reviews": {
                         "type": "array",
                         "minItems": 3,
@@ -117,6 +126,7 @@ STANDARD_JUDGING_SCHEMA = {
                     "player_id",
                     "player_name",
                     "censored_by_g_rated",
+                    "scenario_playout",
                     "judge_reviews",
                 ],
             },
@@ -127,6 +137,34 @@ STANDARD_JUDGING_SCHEMA = {
         },
     },
     "required": ["narrator_intro", "player_judgments", "narrator_outro"],
+}
+
+# ---------------------------------------------------------------------------
+# Round scenario schema
+#
+# Each Text Round (1, 3, 5) is introduced by a structured LLM call that must
+# return JSON conforming to this schema. The narrator reads `narrator_setup`
+# out loud on the TV; `short_prompt_for_phones` is the compact version shown
+# on the players' phones.
+# ---------------------------------------------------------------------------
+
+ROUND_PROMPT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "round_title": {
+            "type": "string",
+            "description": "Short punchy title for the round, e.g. 'Crisis Mode'.",
+        },
+        "narrator_setup": {
+            "type": "string",
+            "description": "1-3 sentences the Narrator reads out loud to set up the scenario. Spoken style, no stage directions, no quotes.",
+        },
+        "short_prompt_for_phones": {
+            "type": "string",
+            "description": "1-2 sentences shown on the players' phones: what they must write. Clear and direct.",
+        },
+    },
+    "required": ["round_title", "narrator_setup", "short_prompt_for_phones"],
 }
 
 BRAWL_JUDGING_SCHEMA = {
@@ -167,6 +205,24 @@ BRAWL_JUDGING_SCHEMA = {
         },
     },
     "required": ["narrator_intro", "judge_reviews", "overall_winner_id", "narrator_outro"],
+}
+
+# ---------------------------------------------------------------------------
+# Score commentary schema
+#
+# One short spoken line the Narrator says right before the animated
+# leaderboard is revealed, grounded in the factual scoreboard data.
+# ---------------------------------------------------------------------------
+
+SCORE_COMMENTARY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "line": {
+            "type": "string",
+            "description": "ONE short spoken line (max 25 words) commenting on the scoreboard before the reveal. Spoken style, no stage directions, no quotes.",
+        },
+    },
+    "required": ["line"],
 }
 
 

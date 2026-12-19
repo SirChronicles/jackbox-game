@@ -22,10 +22,67 @@
     ttsSpeaker: document.getElementById("tts-speaker"),
     ttsStatus: document.getElementById("tts-status"),
     ttsEnable: document.getElementById("tts-enable"),
+    // Game screen (host view during a game)
+    lobbyScreen: document.getElementById("lobby-screen"),
+    gameScreen: document.getElementById("game-screen"),
+    gameCastRow: document.getElementById("game-cast-row"),
+    gameTtsSpeaker: document.getElementById("game-tts-speaker"),
+    gameTtsStatus: document.getElementById("game-tts-status"),
+    gameTtsEnable: document.getElementById("game-tts-enable"),
+    gameTtsSkip: document.getElementById("game-tts-skip"),
+    gameResetBtn: document.getElementById("game-reset-btn"),
+    gameHint: document.getElementById("game-hint"),
+    roundPanel: document.getElementById("round-panel"),
+    roundBadge: document.getElementById("round-badge"),
+    roundTitle: document.getElementById("round-title"),
+    roundQuestion: document.getElementById("round-question"),
+    roundPrompt: document.getElementById("round-prompt"),
+    responsePanel: document.getElementById("response-panel"),
+    responseAvatar: document.getElementById("response-avatar"),
+    responseName: document.getElementById("response-name"),
+    responseText: document.getElementById("response-text"),
+    timerFill: document.getElementById("timer-fill"),
+    timerSeconds: document.getElementById("timer-seconds"),
+    leaderboardPanel: document.getElementById("leaderboard-panel"),
+    leaderboardList: document.getElementById("leaderboard-list"),
+    finalPanel: document.getElementById("final-panel"),
+    finalList: document.getElementById("final-list"),
   };
 
   let ws = null;
   let config = null;
+  let gameActive = false;
+  let roundTimerTotal = 0;
+  let roundTimerDeadline = 0;
+  let roundTimerInterval = null;
+  // player_id -> { nickname, avatar } so the judging show can show a player's
+  // portrait card while the narrator reads their submission.
+  const playerInfo = {};
+
+  // ---------- Screen switching (lobby vs. game) ----------
+  // The host TV shows the lobby before a game and a dedicated game screen
+  // (announcer + judges, round panel, scoreboard) while one is running.
+  function setGameScreen(active) {
+    gameActive = active;
+    document.body.classList.toggle("in-game", active);
+    els.lobbyScreen.classList.toggle("hidden", active);
+    els.gameScreen.classList.toggle("hidden", !active);
+    if (active) {
+      els.gameHint.textContent = "Game in progress — watch the phones!";
+    } else {
+      hideRoundPanel();
+      hideResponse();
+      els.leaderboardPanel.classList.add("hidden");
+      els.finalPanel.classList.add("hidden");
+    }
+  }
+
+  // The announcer status line lives on whichever screen is showing.
+  function ttsEls() {
+    return gameActive
+      ? { speaker: els.gameTtsSpeaker, status: els.gameTtsStatus, enable: els.gameTtsEnable }
+      : { speaker: els.ttsSpeaker, status: els.ttsStatus, enable: els.ttsEnable };
+  }
 
   // ---------- Audio autoplay unlock ----------
   // Browsers block programmatic audio until the user interacts with the page.
@@ -84,6 +141,16 @@
   let activeAudios = [];        // Audio elements actually producing sound now
   let currentAudio = null;      // the Audio owned by the main drain loop
   let currentResolve = null;    // resolve() of the pending playBlob promise
+  // show_id of the judging show currently on air (set when a speak_batch with
+  // a show_id arrives). When the queue fully drains we echo it back to the
+  // server as tts_done so it knows the announcer is silent and can reveal the
+  // scoreboard / start the next round.
+  let activeShowId = null;
+  // Last game phase the server told us (from game_state). Gates the
+  // tts_queue_empty signal: the server only treats a queue-empty as "narrator
+  // setup finished" once it knows we're in the judging phase, so a stale
+  // queue-empty from the PREVIOUS round's show can't unblock the new round.
+  let currentPhase = "idle";
 
   // ---------- WebSocket ----------
   function connect() {
@@ -91,7 +158,7 @@
     ws = new WebSocket(`${wsProtocol}://${window.location.host}/ws/lobby/${ROOM}`);
 
     ws.onopen = () => {
-      els.ttsStatus.textContent = "Connected ✓";
+      ttsEls().status.textContent = "Connected ✓";
     };
 
     ws.onmessage = (evt) => {
@@ -101,7 +168,7 @@
     };
 
     ws.onclose = () => {
-      els.ttsStatus.textContent = "Disconnected — retrying…";
+      ttsEls().status.textContent = "Disconnected — retrying…";
       setTimeout(connect, 2000);
     };
 
@@ -117,16 +184,25 @@
       els.startHint.textContent = msg.game_started
         ? "Game already in progress!"
         : connectedCount >= 2 ? "All systems go — hit start!" : "Need at least 2 connected players to start.";
+      // A TV that (re)loads mid-game should land on the game screen; the
+      // server follows up with a game_state to restore the live round.
+      if (msg.game_started) setGameScreen(true);
     } else if (msg.type === "speak" || msg.type === "speak_batch") {
       handleSpeak(msg);
     } else if (msg.type === "game_started") {
       els.startBtn.disabled = true;
       els.startHint.textContent = "Game started! 🚀";
+      setGameScreen(true);
+    } else if (msg.type === "game_state") {
+      if (msg.phase && msg.phase !== "idle") setGameScreen(true);
+      applyGameState(msg);
     } else if (msg.type === "lobby_reset") {
       clearAudioQueue();
+      currentPhase = "idle";
+      setGameScreen(false);
       els.startHint.textContent = "Lobby reset — new game ready!";
     } else if (msg.type === "error") {
-      els.ttsStatus.textContent = "Server: " + msg.detail;
+      ttsEls().status.textContent = "Server: " + msg.detail;
     }
   }
 
@@ -134,11 +210,13 @@
   function renderPlayers(players) {
     els.playerCount.textContent = players.length;
     els.playerGrid.innerHTML = "";
+    for (const k of Object.keys(playerInfo)) delete playerInfo[k];
     if (players.length === 0) {
       els.playerGrid.innerHTML = '<p class="empty-hint">No one here yet… share the URL above!</p>';
       return;
     }
     players.forEach((p) => {
+      playerInfo[p.player_id] = { nickname: p.nickname || "Player", avatar: p.avatar || FALLBACK_AVATAR };
       const card = document.createElement("div");
       card.className = "portrait-card" + (p.connected ? "" : " away");
 
@@ -180,14 +258,191 @@
     cast.forEach((card, i) => {
       const el = document.getElementById("cast-name-" + i);
       if (el && card.name) el.textContent = card.name;
+      const gel = document.getElementById("game-cast-name-" + i);
+      if (gel && card.name) gel.textContent = card.name;
     });
   }
 
   function highlightSpeaker(role) {
-    els.castRow.querySelectorAll(".cast-avatar").forEach((a) => a.classList.remove("speaking"));
+    // Highlight the cast row that's currently on screen (lobby or game).
+    const row = gameActive ? els.gameCastRow : els.castRow;
+    row.querySelectorAll(".cast-avatar").forEach((a) => a.classList.remove("speaking"));
     if (!role) return;
-    const el = els.castRow.querySelector(`[data-role="${role}"]`);
+    const el = row.querySelector(`[data-role="${role}"]`);
     if (el) el.classList.add("speaking");
+  }
+
+  // ---------- Player response display (judging show) ----------
+  // While the narrator reads a player's submission, show that player's
+  // portrait card + the full text so the room can read along. `item` is a
+  // queued speak item; only reveal items carry player_id/display_text.
+  function showResponse(item) {
+    if (!item || !item.player_id) { hideResponse(); return; }
+    const info = playerInfo[item.player_id] || {};
+    els.responseAvatar.src = info.avatar || FALLBACK_AVATAR;
+    els.responseAvatar.onerror = () => { els.responseAvatar.onerror = null; els.responseAvatar.src = FALLBACK_AVATAR; };
+    els.responseName.textContent = item.player_name || info.nickname || "Player";
+    els.responseText.textContent = item.display_text || item.text || "";
+    els.responsePanel.classList.toggle("censored", !!item.censored);
+    els.responsePanel.classList.toggle("playout", !!item.is_playout);
+    els.responsePanel.classList.remove("hidden");
+  }
+
+  function hideResponse() {
+    els.responsePanel.classList.add("hidden");
+  }
+
+  // Called at the start of each queued line: show the player's card + text
+  // while the narrator reads their submission, otherwise hide the panel.
+  function updateResponse(item) {
+    if (item && item.player_id) showResponse(item);
+    else hideResponse();
+  }
+
+  // ---------- Game state (TV) ----------
+  // The server pushes one `game_state` message per phase change; it carries
+  // the active scenario, timer deadline, and the current leaderboard, so the
+  // TV can resume mid-round after a refresh just like the phones do.
+  function applyGameState(msg) {
+    const phase = msg.phase || "idle";
+    currentPhase = phase;
+    if (phase === "prompt" && msg.scenario) {
+      els.leaderboardPanel.classList.add("hidden");
+      els.finalPanel.classList.add("hidden");
+      els.roundPanel.classList.remove("hidden");
+      els.roundBadge.textContent = "Round " + msg.current_round;
+      els.roundTitle.textContent = msg.scenario.round_title || "";
+      // The big question on screen is the actual scenario (narrator_setup);
+      // the short phone instruction is a secondary line underneath.
+      els.roundQuestion.textContent = msg.scenario.narrator_setup || "";
+      els.roundQuestion.classList.toggle("hidden", !msg.scenario.narrator_setup);
+      els.roundPrompt.textContent = msg.scenario.phone_prompt || "";
+      els.roundPrompt.classList.toggle("hidden", !msg.scenario.phone_prompt);
+      roundTimerTotal = msg.round_timer_seconds || 0;
+      roundTimerDeadline = msg.timer_deadline || 0;
+      if (roundTimerInterval) clearInterval(roundTimerInterval);
+      tickRoundTimer();
+      roundTimerInterval = setInterval(tickRoundTimer, 250);
+      els.gameHint.textContent = "Players are writing…";
+    } else if (phase === "judging") {
+      hideRoundPanel();
+      els.leaderboardPanel.classList.add("hidden");
+      els.finalPanel.classList.add("hidden");
+      els.gameHint.textContent = "The judges are deliberating… ⚖️";
+    } else if (phase === "leaderboard") {
+      hideRoundPanel();
+      els.finalPanel.classList.add("hidden");
+      renderLeaderboard(msg.leaderboard);
+      els.gameHint.textContent = "Next round coming up…";
+    } else if (phase === "finished") {
+      hideRoundPanel();
+      els.leaderboardPanel.classList.add("hidden");
+      renderFinalScores(msg.leaderboard);
+      els.gameHint.textContent = "Game over! 🏁";
+    } else {
+      // idle: back to the lobby.
+      setGameScreen(false);
+    }
+  }
+
+  function renderFinalScores(board) {
+    if (!board || !board.rows) return;
+    els.finalPanel.classList.remove("hidden");
+    els.finalList.innerHTML = "";
+    board.rows.forEach((row, i) => {
+      const li = document.createElement("li");
+      li.className = "lb-row" + (i === 0 ? " lb-winner" : "");
+
+      const medal = document.createElement("span");
+      medal.className = "lb-medal";
+      medal.textContent = i === 0 ? "👑" : i === 1 ? "🥈" : i === 2 ? "🥉" : i + 1;
+      li.appendChild(medal);
+
+      const img = document.createElement("img");
+      img.className = "lb-avatar";
+      img.alt = (row.nickname || "Player") + "'s portrait";
+      img.src = row.avatar || FALLBACK_AVATAR;
+      img.onerror = () => { img.onerror = null; img.src = FALLBACK_AVATAR; };
+      li.appendChild(img);
+
+      const name = document.createElement("span");
+      name.className = "lb-name";
+      name.textContent = row.nickname || "Player";
+      li.appendChild(name);
+
+      const pts = document.createElement("span");
+      pts.className = "lb-points";
+      pts.textContent = row.score + " pts";
+      li.appendChild(pts);
+
+      els.finalList.appendChild(li);
+    });
+  }
+
+  function tickRoundTimer() {
+    if (!roundTimerDeadline) {
+      // Timer is held while the narrator reads the setup out loud.
+      els.timerSeconds.textContent = "…";
+      els.timerFill.style.width = "100%";
+      els.timerFill.classList.remove("timer-low");
+      return;
+    }
+    const remainingMs = roundTimerDeadline - Date.now();
+    const remaining = Math.max(0, remainingMs / 1000);
+    els.timerSeconds.textContent = Math.ceil(remaining) + "s";
+    const pct = roundTimerTotal > 0 ? (remaining / roundTimerTotal) * 100 : 0;
+    els.timerFill.style.width = pct + "%";
+    els.timerFill.classList.toggle("timer-low", remaining <= 10);
+    if (remaining <= 0 && roundTimerInterval) {
+      clearInterval(roundTimerInterval);
+      roundTimerInterval = null;
+    }
+  }
+
+  function hideRoundPanel() {
+    if (roundTimerInterval) {
+      clearInterval(roundTimerInterval);
+      roundTimerInterval = null;
+    }
+    els.roundPanel.classList.add("hidden");
+  }
+
+  function renderLeaderboard(board) {
+    if (!board || !board.rows) return;
+    els.leaderboardPanel.classList.remove("hidden");
+    els.leaderboardList.innerHTML = "";
+    board.rows.forEach((row) => {
+      const li = document.createElement("li");
+      li.className = "lb-row";
+
+      const img = document.createElement("img");
+      img.className = "lb-avatar";
+      img.alt = (row.nickname || "Player") + "'s portrait";
+      img.src = row.avatar || FALLBACK_AVATAR;
+      img.onerror = () => { img.onerror = null; img.src = FALLBACK_AVATAR; };
+      li.appendChild(img);
+
+      const name = document.createElement("span");
+      name.className = "lb-name";
+      name.textContent = row.nickname || "Player";
+      li.appendChild(name);
+
+      if (board.censored && board.censored[row.player_id]) {
+        const buzz = document.createElement("span");
+        buzz.className = "lb-buzz";
+        buzz.textContent = "🚨";
+        buzz.title = "Family-Friendly Buzzer!";
+        li.appendChild(buzz);
+      }
+
+      const pts = document.createElement("span");
+      pts.className = "lb-points";
+      const gained = board.round_points && board.round_points[row.player_id];
+      pts.textContent = row.score + (gained ? " (+" + gained + ")" : "") + " pts";
+      li.appendChild(pts);
+
+      els.leaderboardList.appendChild(li);
+    });
   }
 
   // ---------- TTS audio queue ----------
@@ -198,19 +453,33 @@
   // air — every other Kokoro clip plays strictly one at a time.
   function handleSpeak(msg) {
     const items = msg.type === "speak_batch" ? (msg.items || []) : [msg];
+    if (msg.type === "speak_batch" && msg.show_id) {
+      activeShowId = msg.show_id;
+      // Tell the server we've received and queued the show batch. This gates
+      // the show_id-agnostic tts_queue_empty fallback so a stale queue-empty
+      // from the narrator setup can't unblock the judging task early.
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "show_received", data: { show_id: msg.show_id } }));
+      }
+    }
     items.forEach((item) => {
       // interrupt:true marks a judge-argument line: it may talk over the clip
-      // currently on air. Everything else queues strictly behind it.
-      if (item.interrupt) {
-        playInterrupt(item);
-      } else {
-        audioQueue.push({
-          role: item.role || item.speaker || null,
-          speaker: item.speaker_name || item.speaker || "Announcer",
-          text: item.text || "",
-          voice: item.voice || null,
-        });
-      }
+      // currently on air. It is still QUEUED in order (not fired immediately)
+      // so each interrupt overlaps only the line that was on air right before
+      // it — never the narrator intro or an earlier judge.
+      audioQueue.push({
+        role: item.role || item.speaker || null,
+        speaker: item.speaker_name || item.speaker || "Announcer",
+        text: item.text || "",
+        voice: item.voice || null,
+        interrupt: !!item.interrupt,
+        // Reveal metadata (only on the narrator's read-aloud of a submission):
+        // lets the TV show the player's card + full text while it's spoken.
+        player_id: item.player_id || null,
+        player_name: item.player_name || null,
+        display_text: item.display_text || null,
+        censored: !!item.censored,
+      });
     });
     if (!isPlayingAudio) pumpQueue();
   }
@@ -223,22 +492,59 @@
     try {
       while (audioQueue.length > 0) {
         const item = audioQueue.shift();
-        els.ttsSpeaker.textContent = item.speaker;
-        els.ttsStatus.textContent = "Speaking…";
+        ttsEls().speaker.textContent = item.speaker;
+        ttsEls().status.textContent = "Speaking…";
         highlightSpeaker(item.role);
-        await playItem(item);
-        // Keep the single slot held while an interrupt clip still talks over it.
-        while (interruptClip && audioQueue.length > 0 && !interruptClip.done) {
-          await new Promise((r) => setTimeout(r, 50));
+        updateResponse(item);
+        const next = audioQueue[0];
+        if (item.interrupt) {
+          // Standalone interrupt (no normal clip to pair with): play it on top
+          // of whatever is on air, then hold the slot until it ends.
+          await playInterrupt(item);
+          while (interruptClip && !interruptClip.done) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        } else if (next && next.interrupt) {
+          // This line is immediately followed by an interrupting judge: play
+          // them as a pair so the judge cuts in near the tail (the argument),
+          // instead of firing the interrupt at the very start of the show.
+          audioQueue.shift();
+          await playPair(item, next);
+        } else {
+          await playItem(item);
+          // Keep the single slot held while an interrupt clip still talks over it.
+          while (interruptClip && audioQueue.length > 0 && !interruptClip.done) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        // 1s of silence between lines so the voices don't run together.
+        if (audioQueue.length > 0) {
+          await new Promise((r) => setTimeout(r, 1000));
         }
       }
     } finally {
       isPlayingAudio = false;
       currentAudio = null;
       interruptClip = null;
-      els.ttsSpeaker.textContent = "—";
-      els.ttsStatus.textContent = "Idle";
+      ttsEls().speaker.textContent = "—";
+      ttsEls().status.textContent = "Idle";
       highlightSpeaker(null);
+      hideResponse();
+      // The whole show is silent now: tell the server so it can reveal the
+      // scoreboard and start the next round.
+      if (activeShowId && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "tts_done", data: { show_id: activeShowId } }));
+        activeShowId = null;
+      }
+      // The announcer is fully silent (this covers the round's narrator_setup
+      // read-aloud too, which has no show_id). The server uses this to hold
+      // the judging show until the narrator has finished speaking. We include
+      // the phase we're in so the server can ignore stale queue-empties from
+      // a previous round's show (which arrive while we're still in
+      // "leaderboard"/"finished", before the new round's judging state lands).
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "tts_queue_empty", data: { phase: currentPhase } }));
+      }
       // Something may have queued while we were idle/blocked: run it now.
       if (audioQueue.length > 0) pumpQueue();
     }
@@ -260,13 +566,80 @@
       const played = await playBlob(blob);
       if (!played) showEnableSound();
     } catch (err) {
-      els.ttsStatus.textContent = "TTS failed: " + err;
+      ttsEls().status.textContent = "TTS failed: " + err;
+    }
+  }
+
+  // A normal line immediately followed by an interrupting judge: play the two
+  // as a pair so the judge cuts in near the tail of the first line (the
+  // argument), instead of firing the interrupt at the very start of the show.
+  // The first clip plays through the main slot; the interrupt rides on top and
+  // we wait for BOTH to finish before the next line starts.
+  async function playPair(main, inter) {
+    if (!main.text) {
+      if (inter.text) await playInterrupt(inter, null);
+      return;
+    }
+    let mainAudio = null;
+    try {
+      const resp = await fetch("/api/tts/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: main.text, voice: main.voice, role: main.role }),
+      });
+      if (!resp.ok) throw new Error("TTS " + resp.status);
+      const blob = await resp.blob();
+      unlockAudio();
+      mainAudio = new Audio(URL.createObjectURL(blob));
+      currentAudio = mainAudio;
+      activeAudios.push(mainAudio);
+      let fired = false;
+      const fire = () => {
+        if (fired) return;
+        fired = true;
+        // Pass main.role so the main speaker's card re-lights when the judge finishes.
+        playInterrupt(inter, main.role);
+      };
+      // Cut in near the tail: ~70% through the clip, or after 1.5s if the
+      // duration isn't known yet (metadata still loading).
+      const check = () => {
+        if (fired || mainAudio.paused || mainAudio.ended) return;
+        const d = mainAudio.duration;
+        if (d && isFinite(d) && d > 0 ? mainAudio.currentTime >= d * 0.7 : mainAudio.currentTime >= 1.5) {
+          fire();
+        }
+      };
+      mainAudio.ontimeupdate = check;
+      mainAudio.onended = () => {
+        activeAudios = activeAudios.filter((a) => a !== mainAudio);
+        if (currentAudio === mainAudio) currentAudio = null;
+        URL.revokeObjectURL(mainAudio.src);
+      };
+      mainAudio.onerror = () => {
+        activeAudios = activeAudios.filter((a) => a !== mainAudio);
+        if (currentAudio === mainAudio) currentAudio = null;
+      };
+      const playOk = await mainAudio.play().then(() => true, () => false);
+      if (!playOk) {
+        // Autoplay blocked: drop the main clip so the wait loop below can exit.
+        activeAudios = activeAudios.filter((a) => a !== mainAudio);
+        if (currentAudio === mainAudio) currentAudio = null;
+        showEnableSound();
+      }
+      // Wait until the main clip has finished AND the interrupt has ended.
+      while (activeAudios.includes(mainAudio) || (interruptClip && !interruptClip.done)) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } catch (err) {
+      ttsEls().status.textContent = "TTS failed: " + err;
     }
   }
 
   // The only exception to non-overlapping playback: an interrupting judge
   // argument starts a second clip on top of the one already on air.
-  async function playInterrupt(item) {
+  // `restoreRole` is the role to re-highlight once the interrupt ends (the
+  // main speaker, when called from playPair).
+  async function playInterrupt(item, restoreRole) {
     if (!item.text) return;
     try {
       const resp = await fetch("/api/tts/speak", {
@@ -280,19 +653,25 @@
       const audio = new Audio(URL.createObjectURL(blob));
       interruptClip = { audio, done: false };
       activeAudios.push(audio);
+      // Light up the interrupting judge's card while they talk over the main line.
+      highlightSpeaker(item.role);
       audio.onended = () => {
         activeAudios = activeAudios.filter((a) => a !== audio);
         if (interruptClip && interruptClip.audio === audio) interruptClip.done = true;
         URL.revokeObjectURL(audio.src);
+        // Judge is done: hand the highlight back to whoever was on air.
+        highlightSpeaker(restoreRole || null);
       };
       audio.onerror = () => {
         activeAudios = activeAudios.filter((a) => a !== audio);
         if (interruptClip && interruptClip.audio === audio) interruptClip.done = true;
+        highlightSpeaker(restoreRole || null);
       };
       await audio.play();
     } catch (err) {
       // Interrupts must never stall the main queue.
       if (interruptClip) interruptClip.done = true;
+      highlightSpeaker(restoreRole || null);
       console.warn("interrupt clip failed:", err);
     }
   }
@@ -320,6 +699,7 @@
   // Drop every queued line and stop whatever is on air (used on reset).
   function clearAudioQueue() {
     audioQueue.length = 0;
+    activeShowId = null;
     if (interruptClip) {
       interruptClip.audio.pause();
       activeAudios = activeAudios.filter((a) => a !== interruptClip.audio);
@@ -337,17 +717,28 @@
   }
 
   function showEnableSound() {
-    if (!els.ttsEnable.classList.contains("hidden")) return;
-    els.ttsEnable.classList.remove("hidden");
-    els.ttsStatus.textContent = "Click 🔊 Enable Sound to hear the announcer";
+    const t = ttsEls();
+    if (!t.enable.classList.contains("hidden")) return;
+    t.enable.classList.remove("hidden");
+    t.status.textContent = "Click 🔊 Enable Sound to hear the announcer";
   }
 
-  els.ttsEnable.addEventListener("click", () => {
+  function onEnableSoundClick() {
     unlockAudio();
-    els.ttsEnable.classList.add("hidden");
-    els.ttsStatus.textContent = "Sound enabled — speaking next line";
+    const t = ttsEls();
+    t.enable.classList.add("hidden");
+    t.status.textContent = "Sound enabled — speaking next line";
     if (currentAudio) currentAudio.play().catch(() => {});
-  });
+  }
+  els.ttsEnable.addEventListener("click", onEnableSoundClick);
+  els.gameTtsEnable.addEventListener("click", onEnableSoundClick);
+
+  // Tail silence after a clip's 'ended' event before we resolve it. Kokoro
+  // clips can lose their final syllable if the next clip (or the queue drain)
+  // kicks in the instant 'ended' fires; a short buffer keeps the last words
+  // audible. 400ms is long enough that the narrator's outcome line is fully
+  // heard before judge_1's clip starts (the TTS cutoff fix).
+  const TTS_TAIL_BUFFER_MS = 400;
 
   // playBlob resolves true when the clip finishes playing, false if it was
   // skipped or never started. Resolving on 'ended' (not on play()) is what
@@ -368,7 +759,7 @@
       currentAudio = audio;
       currentResolve = resolve;
       activeAudios.push(audio);
-      audio.onended = () => settle(true);
+      audio.onended = () => setTimeout(() => settle(true), TTS_TAIL_BUFFER_MS);
       audio.onerror = () => settle(false);
       audio.play()
         .catch((err) => {
@@ -389,6 +780,20 @@
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "reset" }));
     }
+  });
+
+  els.gameResetBtn.addEventListener("click", () => {
+    if (!confirm("Reset the game? All players and scores will be cleared.")) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "reset" }));
+    }
+  });
+
+  // Host-only manual override: skip the clip currently on air. This is the ONE
+  // place audio is ever cut short — phase transitions never do it automatically.
+  // The queue keeps draining and will echo tts_queue_empty when it's silent.
+  els.gameTtsSkip.addEventListener("click", () => {
+    skipCurrentAudio();
   });
 
   // ---------- Config (cast names) ----------

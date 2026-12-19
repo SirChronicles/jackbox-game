@@ -20,6 +20,19 @@
     startedBanner: document.getElementById("game-started-banner"),
     reconnectBanner: document.getElementById("reconnect-banner"),
     resetLink: document.getElementById("reset-player-btn"),
+    roundPanel: document.getElementById("round-panel"),
+    roundPhaseBadge: document.getElementById("round-phase-badge"),
+    roundTitle: document.getElementById("round-title"),
+    roundPrompt: document.getElementById("round-prompt"),
+    roundTimer: document.getElementById("round-timer"),
+    timerFill: document.getElementById("timer-fill"),
+    timerSeconds: document.getElementById("timer-seconds"),
+    roundAnswer: document.getElementById("round-answer"),
+    roundSubmitBtn: document.getElementById("round-submit-btn"),
+    roundSubmittedNote: document.getElementById("round-submitted-note"),
+    roundJudgingNote: document.getElementById("round-judging-note"),
+    roundLeaderboard: document.getElementById("round-leaderboard"),
+    leaderboardList: document.getElementById("leaderboard-list"),
   };
 
   // ---------- Portrait drawing pad ----------
@@ -195,6 +208,10 @@
         if (!joined) enterWaitingRoom();
       } else if (msg.type === "game_started") {
         els.startedBanner.classList.remove("hidden");
+      } else if (msg.type === "game_state") {
+        applyGameState(msg);
+      } else if (msg.type === "submission_received") {
+        markSubmitted();
       } else if (msg.type === "kicked") {
         // The host removed us from the lobby: wipe our identity and start fresh.
         stopPings();
@@ -321,4 +338,142 @@
       els.waitingPlayers.appendChild(li);
     });
   }
+
+  // ---------- Text Rounds (1, 3, 5) ----------
+  let roundTimerInterval = null;
+  let roundTotalSeconds = 0;
+
+  function stopRoundTimer() {
+    if (roundTimerInterval) {
+      clearInterval(roundTimerInterval);
+      roundTimerInterval = null;
+    }
+  }
+
+  function startRoundTimer(deadline, totalSeconds) {
+    stopRoundTimer();
+    roundTotalSeconds = totalSeconds || 60;
+    els.roundTimer.classList.remove("hidden");
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      els.timerSeconds.textContent = remaining + "s";
+      const pct = roundTotalSeconds > 0 ? (remaining / roundTotalSeconds) * 100 : 0;
+      els.timerFill.style.width = pct + "%";
+      els.timerFill.classList.toggle("timer-low", remaining <= 10);
+      if (remaining <= 0) stopRoundTimer();
+    };
+    tick();
+    roundTimerInterval = setInterval(tick, 250);
+  }
+
+  function renderLeaderboard(board) {
+    if (!board || !board.rows) return;
+    els.leaderboardList.innerHTML = "";
+    board.rows.forEach((row) => {
+      const li = document.createElement("li");
+      li.className = "lb-row";
+      if (row.player_id === playerId) li.classList.add("me");
+      const img = document.createElement("img");
+      img.className = "lb-avatar";
+      img.src = row.avatar || "";
+      img.alt = "";
+      const name = document.createElement("span");
+      name.className = "lb-name";
+      name.textContent = row.nickname || "Player";
+      const pts = document.createElement("span");
+      pts.className = "lb-points";
+      const gained = board.round_points && board.round_points[row.player_id];
+      pts.textContent = row.score + (gained ? " (+" + gained + ")" : "");
+      if (board.censored && board.censored[row.player_id]) {
+        const buzz = document.createElement("span");
+        buzz.className = "lb-buzz";
+        buzz.textContent = "🔇";
+        li.appendChild(buzz);
+      }
+      li.appendChild(img);
+      li.appendChild(name);
+      li.appendChild(pts);
+      els.leaderboardList.appendChild(li);
+    });
+  }
+
+  function applyGameState(msg) {
+    if (!joined) return;
+    const phase = msg.phase || "idle";
+    els.roundPanel.classList.remove("hidden");
+    els.waitingPlayers.classList.add("hidden");
+    els.waitingCount.parentElement.classList.add("hidden");
+    els.roundSubmittedNote.classList.add("hidden");
+    els.roundJudgingNote.classList.add("hidden");
+    els.roundLeaderboard.classList.add("hidden");
+
+    if (phase === "prompt" && msg.scenario) {
+      els.roundPhaseBadge.textContent = "Round " + msg.current_round;
+      els.roundTitle.textContent = msg.scenario.round_title || "";
+      els.roundPrompt.textContent = msg.scenario.phone_prompt || msg.scenario.narrator_setup || "";
+      if (msg.my_submission) {
+        markSubmitted();
+      } else {
+        els.roundAnswer.value = "";
+        els.roundAnswer.disabled = false;
+        els.roundSubmitBtn.classList.remove("hidden");
+        els.roundAnswer.focus();
+      }
+      if (msg.timer_deadline) {
+        startRoundTimer(msg.timer_deadline, msg.round_timer_seconds);
+      } else {
+        stopRoundTimer();
+        els.roundTimer.classList.add("hidden");
+      }
+    } else if (phase === "judging") {
+      stopRoundTimer();
+      els.roundTimer.classList.add("hidden");
+      els.roundPhaseBadge.textContent = "Judging…";
+      els.roundTitle.textContent = "The Judges Are Deliberating";
+      els.roundPrompt.textContent = "Watch the TV — the panel is about to tear this round apart.";
+      els.roundAnswer.disabled = true;
+      els.roundSubmitBtn.classList.add("hidden");
+      els.roundJudgingNote.classList.remove("hidden");
+    } else if (phase === "leaderboard") {
+      stopRoundTimer();
+      els.roundTimer.classList.add("hidden");
+      els.roundPhaseBadge.textContent = msg.leaderboard && msg.leaderboard.round ? "Round " + msg.leaderboard.round + " results" : "Results";
+      els.roundTitle.textContent = "Scoreboard";
+      els.roundPrompt.textContent = "";
+      els.roundAnswer.disabled = true;
+      els.roundSubmitBtn.classList.add("hidden");
+      els.roundLeaderboard.classList.remove("hidden");
+      renderLeaderboard(msg.leaderboard);
+    } else if (phase === "finished") {
+      stopRoundTimer();
+      els.roundTimer.classList.add("hidden");
+      els.roundPhaseBadge.textContent = "Final";
+      els.roundTitle.textContent = "🏁 Final Scores";
+      els.roundPrompt.textContent = "That's a wrap! The host can start a new game from the TV.";
+      els.roundAnswer.disabled = true;
+      els.roundSubmitBtn.classList.add("hidden");
+      els.roundLeaderboard.classList.remove("hidden");
+      renderLeaderboard(msg.leaderboard);
+    } else {
+      // idle: back to the waiting room.
+      stopRoundTimer();
+      els.roundPanel.classList.add("hidden");
+      els.waitingPlayers.classList.remove("hidden");
+      els.waitingCount.parentElement.classList.remove("hidden");
+    }
+  }
+
+  function markSubmitted() {
+    els.roundAnswer.disabled = true;
+    els.roundSubmitBtn.classList.add("hidden");
+    els.roundSubmittedNote.classList.remove("hidden");
+  }
+
+  els.roundSubmitBtn.addEventListener("click", () => {
+    const text = els.roundAnswer.value.trim();
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "submit", data: { text } }));
+    // Optimistic lock-in; the server confirms with submission_received.
+    markSubmitted();
+  });
 })();
