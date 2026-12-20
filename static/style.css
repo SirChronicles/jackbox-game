@@ -909,3 +909,129 @@ body.tv .game-screen .lb-points { font-size: 1.6rem; }
 body.tv .lb-medal { font-size: 2rem; }
 body.tv .game-actions .btn { font-size: 1.2rem; }
 body.tv .game-actions .hint { font-size: 1.15rem; }
+
+.drawing-active > :not(#round-panel) { display: none !important; }
+#drawing-pad { max-width: 512px; margin: .6rem auto; user-select: none; }
+#fighter-canvas {
+  display: block;
+  width: min(100%, 52svh);
+  height: auto;
+  margin: auto;
+  touch-action: none;
+  overscroll-behavior: none;
+  background: #fff;
+  border-radius: 8px;
+  cursor: crosshair;
+}
+.paint-row, .brush-row { display: flex; align-items: center; gap: 4px; margin-top: 10px; }
+.paint-row input {
+  appearance: none;
+  flex: 1;
+  min-width: 0;
+  aspect-ratio: 1;
+  margin: 3px;
+  padding: 0;
+  border: 1px solid #ffffff70;
+  border-radius: 50%;
+}
+.paint-row input:checked { outline: 3px solid var(--accent-2); outline-offset: 2px; }
+.brush-row > * {
+  flex: 1;
+  text-align: center;
+  font-weight: bold;
+  font-size: clamp(11px, 3vw, 15px);
+  line-height: 40px;
+  background: #ffffff18;
+  color: white;
+  border: none;
+  padding: 0;
+  border-radius: 8px;
+}
+.brush-row input { position: absolute; opacity: 0; width: 1px; }
+.brush-row label:has(:checked) { background: var(--accent-2); color: #17132a; }
+.brush-row label:focus-within { outline: 2px solid white; }
+.brush-row button:disabled { opacity: .45; }
+#brawl { display: flex; align-items: center; justify-content: center; gap: 2vw; }
+#brawl strong { font-size: 5vw; font-style: italic; transform: rotate(-10deg); color: #ffdb43; }
+#brawl figure {
+  position: relative;
+  width: min(36vw, 44vh, 512px);
+  margin: 0;
+  background: #241945;
+  border: 5px solid #9175eb;
+  border-radius: 18px;
+  transition: transform .25s;
+}
+#brawl figure > img { display: block; width: 100%; border-radius: 12px 12px 0 0; }
+#brawl figcaption { display: flex; align-items: center; gap: .6em; padding: .35em; font-size: 2vw; font-weight: 900; overflow-wrap: anywhere; }
+#brawl figcaption img { width: 2em; border-radius: 50%; }
+#brawl .winner { transform: scale(1.04); border-color: #ffdb43; box-shadow: 0 0 32px #ffdb4380; }
+#brawl .winner::before {
+  content: "WINNER +1000";
+  position: absolute;
+  top: .5em;
+  left: -.6em;
+  transform: rotate(-6deg);
+  background: #ffdb43;
+  color: #241945;
+  font-size: 2vw;
+  font-weight: 900;
+  padding: .2em .65em;
+}
+
+/* The artwork stays in place as the panel speaks and the label changes. */
+#gallery {
+  display: grid;
+  grid-template-columns: min(44%, 47vh, 512px) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(1rem, 3vw, 3rem);
+  margin: 0;
+  padding: clamp(.8rem, 2vw, 1.6rem);
+  border: 2px solid var(--accent-2);
+}
+#gallery-drawing {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 6px solid white;
+  border-radius: 6px;
+  box-shadow: 0 6px 0 #0e0e1a;
+}
+.gallery-caption, #ceremony-line { overflow-wrap: anywhere; }
+#gallery-label {
+  margin-top: 1.2rem;
+  text-transform: uppercase;
+  font-size: clamp(.9rem, 1.3vw, 1.4rem);
+  letter-spacing: .1em;
+  color: #b6acff;
+  font-weight: 800;
+}
+#gallery-line {
+  margin: .5em 0;
+  font-size: clamp(1.1rem, 2vw, 2rem);
+  line-height: 1.32;
+}
+#gallery-result {
+  color: var(--accent);
+  font-size: clamp(1.4rem, 3vw, 3rem);
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.final-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8rem;
+}
+.final-heading h2 { color: var(--accent); margin: 0; }
+#ceremony-line {
+  font-size: clamp(1.1rem, 1.8vw, 1.8rem);
+  padding: .5em .8em;
+  background: var(--panel-2);
+  border-left: .22em solid var(--accent);
+  border-radius: .25em;
+}
+@media (max-width: 640px) {
+  #gallery { grid-template-columns: 1fr; }
+  #gallery-drawing { max-width: 65vw; justify-self: center; }
+}

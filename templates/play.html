@@ -77,6 +77,21 @@
           <div class="timer-bar"><div id="timer-fill" class="timer-fill"></div></div>
           <span id="timer-seconds" class="timer-seconds"></span>
         </div>
+        <div id="drawing-pad" class="hidden">
+          <canvas id="fighter-canvas" width="512" height="512" aria-label="Drawing canvas"></canvas>
+          <div class="paint-row">
+            {% for color in ["black", "white", "red", "blue", "green", "yellow", "purple", "orange"] %}
+            <input type="radio" name="paint" aria-label="{{ color }}" value="{{ color }}" style="background:{{ color }}" {% if loop.first %}checked{% endif %}>
+            {% endfor %}
+          </div>
+          <div class="brush-row">
+            {% for name, size in [("Thin", 4), ("Medium", 12), ("Thick", 28)] %}
+            <label><input type="radio" name="brush" value="{{ size }}" {% if size == 12 %}checked{% endif %}>{{ name }}</label>
+            {% endfor %}
+            <button type="button" id="undo-stroke">Undo</button>
+            <button type="button" id="clear-drawing">Clear</button>
+          </div>
+        </div>
         <textarea id="round-answer" class="round-answer" rows="4" maxlength="500"
           placeholder="Write your answer…"></textarea>
         <button id="round-submit-btn" class="btn btn-primary btn-block">Lock In 🔒</button>

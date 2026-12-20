@@ -1,4 +1,8 @@
 import asyncio
+import base64
+import io
+
+from PIL import Image
 import json
 import os
 import random
@@ -20,11 +24,16 @@ from announcer import joke_message, join_roast_message, welcome_message
 from llm_service import (
     RECENT_LINES_LIMIT,
     build_judging_speak_batch,
+    generate_concepts,
+    generate_finale,
     generate_round_scenario,
+    judge_drawings,
+    spare_concept,
     generate_score_commentary,
     judge_round,
+    judge_brawls,
 )
-from schemas import GameConfig, TTSRequest
+from schemas import GameConfig, MAX_REBUTTALS, TTSRequest
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("CONFIG_PATH", "/data/config.json"))
@@ -192,9 +201,19 @@ def build_room_update(room_code: str) -> dict:
 
 async def broadcast(room_code: str, message: dict) -> None:
     dead = []
-    for ws in room_connections.get(room_code, []):
+    owners = room_ws_owner.get(room_code, {})
+    private_prompt = (message.get("type") == "game_state" and message.get("phase") == "prompt"
+                      and message.get("current_round") == 4)
+    for ws in list(room_connections.get(room_code, [])):
+        # Phones never play the show. Keep full-resolution artwork and scores on the TV.
+        if message.get("type") == "speak_batch" and ws in owners:
+            continue
         try:
-            await ws.send_json(message)
+            # Personalize both the initial prompt and the countdown update.
+            if private_prompt and ws in owners:
+                await ws.send_json(build_my_state_message(room_code, owners[ws]))
+            else:
+                await ws.send_json(message)
         except Exception:
             dead.append(ws)
     for ws in dead:
@@ -207,15 +226,37 @@ async def broadcast(room_code: str, message: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Game state (Milestone 2: Text Rounds 1, 3, 5 + 3-judge panel)
+# Game state
 #
 # One GameSession per room. The session survives player refreshes/reconnects:
 # the active round prompt, timer, and submissions live here, and every
 # reconnecting client is re-sent the current state via build_state_message().
 # ---------------------------------------------------------------------------
 
-TEXT_ROUND_NUMBERS = [1, 3, 5]  # Milestone 2; 2, 4, 6 arrive in Milestone 3
-LEADERBOARD_HOLD_SECONDS = 12.0
+ACTIVE_ROUND_NUMBERS = [1, 2, 3, 4, 5, 6]
+DRAWING_ROUNDS = {2, 4, 6}
+
+
+def round_seconds(cfg, number):
+    return cfg.drawing_timer_seconds if number in DRAWING_ROUNDS else cfg.round_timer_seconds
+
+
+def valid_drawing(url):
+    prefix = "data:image/png;base64,"
+    if not isinstance(url, str) or len(url) > 1600000 or not url.startswith(prefix):
+        return False
+    try:
+        raw = base64.b64decode(url[len(prefix):], validate=True)
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
+            if image.size != (512, 512) or image.is_animated:
+                return False
+            image.load()
+        return True
+    except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+        return False
+
+
+LEADERBOARD_HOLD_SECONDS = 4.0
 # Safety net: if the TV never reports the judging show finished (tab closed,
 # TTS host down, autoplay blocked), reveal the scoreboard anyway after this.
 TTS_SHOW_TIMEOUT_SECONDS = 180.0
@@ -235,7 +276,9 @@ class GameSession:
         self.round_index = 0
         self.current_round = None
         self.scenario = None
-        self.submissions: Dict[str, dict] = {}  # player_id -> {"text", "submitted_at"}
+        self.submissions: Dict[str, dict] = {}
+        self.secret_concepts: Dict[str, str] = {}
+        self.art_scores: Dict[str, list[int]] = {}
         self.timer_deadline = 0.0
         self.scores: Dict[str, int] = {}
         self.leaderboard = None
@@ -288,6 +331,8 @@ class GameSession:
         self.current_round = None
         self.scenario = None
         self.submissions = {}
+        self.secret_concepts = {}
+        self.art_scores = {}
         self.timer_deadline = 0.0
         self.scores = {}
         self.leaderboard = None
@@ -336,7 +381,9 @@ def build_state_message(room_code: str) -> dict:
         "round_index": session.round_index,
         "current_round": session.current_round,
         "scenario": session.scenario,
-        "round_timer_seconds": cfg.round_timer_seconds,
+        "round_mode": "drawing" if session.current_round in DRAWING_ROUNDS else "text",
+        "submitted_ids": list(session.submissions),
+        "round_timer_seconds": round_seconds(cfg, session.current_round),
         "timer_deadline": session.timer_deadline,
         "scores": session.scores,
         # Only expose the leaderboard once the judging show has finished and
@@ -350,8 +397,15 @@ def build_state_message(room_code: str) -> dict:
 def build_my_state_message(room_code: str, player_id: str) -> dict:
     """game_state plus this player's own submission (for /play phones)."""
     msg = build_state_message(room_code)
-    sub = get_session(room_code).submissions.get(player_id)
-    msg["my_submission"] = sub["text"] if sub else None
+    session = get_session(room_code)
+    if session.current_round == 4 and session.phase == "prompt" and session.scenario:
+        if player_id not in session.secret_concepts:
+            session.secret_concepts[player_id] = spare_concept(session.secret_concepts.values())
+        concept = session.secret_concepts[player_id]
+        msg["secret_concept"] = concept
+        msg["scenario"] = {**session.scenario, "phone_prompt": concept}
+    sub = session.submissions.get(player_id)
+    msg["my_submission"] = sub.get("text", True) if sub else None
     return msg
 
 
@@ -416,7 +470,7 @@ async def _broadcast_soon(room_code: str, make_message) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Game flow: Start Game -> Text Rounds 1/3/5 -> 3-judge panel -> leaderboard
+# Game flow: prompt -> judging -> leaderboard -> next round or finale
 # ---------------------------------------------------------------------------
 
 
@@ -444,6 +498,8 @@ async def _round_timer(room_code: str) -> None:
         while session.phase == "prompt":
             remaining = session.timer_deadline / 1000 - time.time()
             if remaining <= 0:
+                # Do not cancel this task during the judging broadcast.
+                session.timer_task = None
                 await _end_prompt_phase(room_code)
                 return
             await asyncio.sleep(min(1.0, max(remaining, 0.1)))
@@ -513,23 +569,45 @@ async def _run_judging(room_code: str) -> None:
     if session.phase != "judging":
         return
 
-    judgment = await judge_round(
-        cfg, session.current_round, entries, session.scenario,
-        recent_judge_lines=session.recent_judge_lines,
-    )
+    if session.current_round in DRAWING_ROUNDS:
+        for entry in entries:
+            entry["image"] = session.submissions.get(entry["player_id"], {}).get("image")
+        if session.current_round == 2:
+            judgment = await judge_brawls(cfg, entries, session.scenario)
+        else:
+            judgment = await judge_drawings(
+                cfg, session.current_round, entries, session.scenario, session.secret_concepts
+            )
+    else:
+        judgment = await judge_round(
+            cfg, session.current_round, entries, session.scenario,
+            recent_judge_lines=session.recent_judge_lines,
+        )
+    if session.phase != "judging":
+        return
 
     # Feed the anti-repetition memory: remember every critique the judges
     # actually spoke this round (capped at the last 20) so the next round's
     # prompt can forbid reusing them.
     for j in judgment["player_judgments"]:
-        for r in j["judge_reviews"]:
+        # Gemma tends to supply every comeback. Vary who gets the last word
+        # before recording the lines, so memory matches what the TV plays.
+        if j.get("rebuttals"):
+            j["rebuttals"] = j["rebuttals"][:random.randint(1, MAX_REBUTTALS)]
+        for r in j["judge_reviews"] + j.get("rebuttals", []):
             line = (r.get("spoken_critique") or "").strip()
             if line:
                 session.recent_judge_lines.append(line)
     if len(session.recent_judge_lines) > RECENT_LINES_LIMIT:
         session.recent_judge_lines = session.recent_judge_lines[-RECENT_LINES_LIMIT:]
 
-    # Scale 0-10 judge scores to 0-1000 points and add to cumulative totals.
+    if session.current_round == 4:
+        session.art_scores = {
+            j["player_id"]: [r["score"] for r in j["judge_reviews"]]
+            for j in judgment["player_judgments"]
+        }
+
+    # Each round has already applied its own scoring rules.
     for pid, points in judgment["round_points"].items():
         session.scores[pid] = session.scores.get(pid, 0) + points
 
@@ -553,6 +631,7 @@ async def _run_judging(room_code: str) -> None:
     # 2) Queue the judging show through the existing TTS pipeline. The TV
     # echoes tts_done (with this show_id) once its audio queue drains.
     show_id = f"show_{session.current_round}_{int(time.time() * 1000)}"
+    session.show_in_flight = False
     session.show_id = show_id
     session.tts_done_event = asyncio.Event()
     batch = build_judging_speak_batch(cfg, judgment, entries, show_id)
@@ -562,7 +641,14 @@ async def _run_judging(room_code: str) -> None:
     # the audio can't play anyway, so the phones shouldn't wait for it).
     if tv_online:
         try:
-            await asyncio.wait_for(session.tts_done_event.wait(), timeout=TTS_SHOW_TIMEOUT_SECONDS)
+            timeout = TTS_SHOW_TIMEOUT_SECONDS
+            if session.current_round in (4, 6):
+                # Allow a full narration and panel per drawing in larger rooms.
+                timeout = max(timeout, 75 * len(judgment["player_judgments"]))
+            # Only extend the safety net. Normal progression still follows the TV's drain event.
+            timeout += 8 * sum(len(j["rebuttals"]) + 1 for j in judgment["player_judgments"]
+                               if j.get("rebuttals"))
+            await asyncio.wait_for(session.tts_done_event.wait(), timeout=timeout)
         except asyncio.TimeoutError:
             pass
         except asyncio.CancelledError:
@@ -629,17 +715,54 @@ async def _advance_round(room_code: str) -> None:
         return
     session.round_index += 1
     if session.round_index >= len(session.rounds):
-        session.phase = "finished"
-        session.leaderboard = {
-            "round": None,
-            "rows": _leaderboard_rows(session),
-            "round_points": {},
-            "censored": {},
-            "final": True,
-        }
-        await broadcast(room_code, build_state_message(room_code))
+        await _finish_game(session)
         return
     await _start_round(room_code)
+
+
+async def _finish_game(session: GameSession) -> None:
+    session.phase = "finished"
+    session.finished = True
+    board = {"round": None, "rows": _leaderboard_rows(session),
+             "round_points": {}, "censored": {}, "final": True}
+    session.leaderboard = board
+    await broadcast(session.room_code, build_state_message(session.room_code))
+    ceremony = await generate_finale(load_config(), board["rows"])
+    # Play Again or Reset may have happened during the model call.
+    if session.leaderboard is board and ceremony["items"]:
+        await broadcast(session.room_code, ceremony)
+
+
+async def _play_again(room_code: str) -> None:
+    session = get_session(room_code)
+    if session.phase != "finished":
+        return
+    session.reset()
+    room_players[room_code] = [p for p in room_players.get(room_code, []) if p.get("connected")]
+    for player in room_players[room_code]:
+        player["ready"] = False
+    cfg = load_config()
+    cfg.game_started = False
+    save_config(cfg)
+    await broadcast(room_code, {"type": "play_again"})
+    await broadcast(room_code, build_room_update(room_code))
+    ensure_joke_loop(room_code)
+
+
+def art_reveal(session: GameSession, payload: dict) -> dict | None:
+    pid = payload.get("player_id")
+    if (session.current_round != 4 or session.phase != "judging" or not session.show_id
+            or payload.get("show_id") != session.show_id or not isinstance(pid, str)
+            or pid not in session.art_scores):
+        return None
+    concept = session.secret_concepts[pid]
+    scores = session.art_scores[pid]
+    average = sum(scores) / len(scores)
+    verdict = ("Practically perfect!" if average >= 9 else "So close!" if average >= 7
+               else "Partway there!" if average >= 4 else "A long way off!")
+    return {"type": "art_reveal", "show_id": session.show_id, "player_id": pid,
+            "concept": concept, "scores": scores,
+            "text": f"The secret concept was {concept}. {verdict} Average accuracy, {average:.1f} out of ten."}
 
 
 async def _start_round(room_code: str) -> None:
@@ -648,20 +771,28 @@ async def _start_round(room_code: str) -> None:
     round_number = session.rounds[session.round_index]
     session.current_round = round_number
     session.submissions = {}
+    session.secret_concepts = {}
+    session.art_scores = {}
+    session.timer_deadline = 0
     session.leaderboard = None
+    session.scenario = None
     session.phase = "prompt"
 
     scenario = await generate_round_scenario(
         cfg, round_number, recent_scenarios=session.recent_scenarios
     )
+    concepts = {}
+    if round_number == 4:
+        ids = [p["player_id"] for p in room_players.get(room_code, []) if p.get("connected")]
+        concepts = await generate_concepts(cfg, ids)
+    if session.phase != "prompt" or session.current_round != round_number:
+        return
+    session.secret_concepts = concepts
     if scenario and scenario.get("narrator_setup"):
         session.recent_scenarios.append(scenario["narrator_setup"])
         if len(session.recent_scenarios) > 15:
             session.recent_scenarios = session.recent_scenarios[-15:]
     session.scenario = scenario
-    # Timer is held (deadline 0) until the narrator finishes reading the
-    # setup, so the countdown never races the read-aloud.
-    session.timer_deadline = 0.0
 
     # Narrator reads the setup out loud on the TV. The judging task awaits
     # narrator_done_event (set when the TV echoes tts_queue_empty) before
@@ -701,19 +832,20 @@ async def _start_round(room_code: str) -> None:
     if session.phase != "prompt":
         return
 
-    session.timer_deadline = int(time.time() * 1000) + cfg.round_timer_seconds * 1000
+    session.timer_deadline = int(time.time() * 1000) + round_seconds(cfg, round_number) * 1000
     await broadcast(room_code, build_state_message(room_code))
     session.timer_task = asyncio.create_task(_round_timer(room_code))
 
 
 async def start_game_flow(room_code: str) -> None:
-    """Kick off the round sequence for every enabled Text Round (1, 3, 5)."""
+    """Kick off the round sequence for every enabled round."""
     session = get_session(room_code)
     cfg = load_config()
     enabled = cfg.rounds_enabled or []
-    session.rounds = [n for n in TEXT_ROUND_NUMBERS if n - 1 < len(enabled) and enabled[n - 1]]
+    session.rounds = [n for n in ACTIVE_ROUND_NUMBERS if n - 1 < len(enabled) and enabled[n - 1]]
     if not session.rounds:
-        session.rounds = list(TEXT_ROUND_NUMBERS)
+        await _finish_game(session)
+        return
     session.round_index = 0
     session.scores = {}
     session.finished = False
@@ -827,6 +959,14 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                                 await w.send_json({"type": "kicked", "player_id": player_id})
                             except Exception:
                                 pass
+            elif msg_type == "play_again":
+                if websocket not in room_ws_owner[room_code]:
+                    await _play_again(room_code)
+            elif msg_type == "art_reveal":
+                if websocket not in room_ws_owner[room_code]:
+                    reveal = art_reveal(get_session(room_code), data)
+                    if reveal:
+                        await websocket.send_json(reveal)
             elif msg_type == "reset":
                 # Host-side: wipe all players and game state for a fresh round.
                 room_players[room_code] = []
@@ -855,7 +995,7 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                 await broadcast(room_code, build_room_update(room_code))
             elif msg_type == "start_game":
                 active_players = [p for p in room_players.get(room_code, []) if p.get("connected")]
-                if len(active_players) >= 2:
+                if len(active_players) >= 2 and not load_config().game_started:
                     cfg = load_config()
                     cfg.game_started = True
                     save_config(cfg)
@@ -865,20 +1005,23 @@ async def lobby_ws(websocket: WebSocket, room_code: str):
                         room_code,
                         {"type": "game_started", "room_code": room_code, "config": load_config().model_dump()},
                     )
-                    # Kick off the Text Round sequence (1, 3, 5) in the background:
+                    # Kick off the round sequence in the background:
                     # the first LLM scenario call can take a while and must not
                     # block this socket's receive loop.
                     spawn_background(start_game_flow(room_code))
-            elif msg_type == "submit":
-                # Player text submission for the active Text Round.
+            elif msg_type in ("submit", "submit_drawing"):
                 payload = data.get("data", data)
                 player_id = room_ws_owner.get(room_code, {}).get(websocket)
                 session = get_session(room_code)
-                if player_id and session.phase == "prompt":
-                    text = str(payload.get("text", "")).strip()[:500]
-                    if text and player_id not in session.submissions:
+                drawing = session.current_round in DRAWING_ROUNDS
+                if drawing != (msg_type == "submit_drawing") or not isinstance(payload, dict):
+                    continue
+                if player_id and session.phase == "prompt" and session.scenario and player_id not in session.submissions:
+                    key = "image" if drawing else "text"
+                    value = payload.get(key) if drawing else str(payload.get(key, "")).strip()[:500]
+                    if value and (not drawing or valid_drawing(value)):
                         session.submissions[player_id] = {
-                            "text": text,
+                            key: value,
                             "submitted_at": time.time(),
                         }
                         await websocket.send_json(

@@ -45,6 +45,15 @@
     timerSeconds: document.getElementById("timer-seconds"),
     leaderboardPanel: document.getElementById("leaderboard-panel"),
     leaderboardList: document.getElementById("leaderboard-list"),
+    gallery: document.getElementById("gallery"),
+    drawing: document.getElementById("gallery-drawing"),
+    portrait: document.getElementById("gallery-portrait"),
+    artist: document.getElementById("gallery-name"),
+    label: document.getElementById("gallery-label"),
+    line: document.getElementById("gallery-line"),
+    result: document.getElementById("gallery-result"),
+    ceremony: document.getElementById("ceremony-line"),
+    playAgain: document.getElementById("play-again-btn"),
     finalPanel: document.getElementById("final-panel"),
     finalList: document.getElementById("final-list"),
   };
@@ -196,7 +205,11 @@
     } else if (msg.type === "game_state") {
       if (msg.phase && msg.phase !== "idle") setGameScreen(true);
       applyGameState(msg);
-    } else if (msg.type === "lobby_reset") {
+    } else if (msg.type === "art_reveal") {
+      if (pendingReveal && msg.show_id === activeShowId && msg.player_id === pendingReveal.id) {
+        pendingReveal.finish(msg);
+      }
+    } else if (msg.type === "lobby_reset" || msg.type === "play_again") {
       clearAudioQueue();
       currentPhase = "idle";
       setGameScreen(false);
@@ -288,13 +301,88 @@
     els.responsePanel.classList.remove("hidden");
   }
 
+  const arena = document.getElementById("brawl");
+
+  function showBrawl(fighters) {
+    arena.replaceChildren();
+    fighters.forEach((fighter, index) => {
+      if (index) {
+        const vs = document.createElement("strong");
+        vs.textContent = "VS";
+        arena.append(vs);
+      }
+      const card = document.createElement("figure");
+      card.dataset.player = fighter.player_id;
+      const art = new Image();
+      art.src = fighter.image;
+      art.alt = fighter.player_name + "’s fighter";
+      const caption = document.createElement("figcaption");
+      const portrait = new Image();
+      portrait.src = playerInfo[fighter.player_id]?.avatar || FALLBACK_AVATAR;
+      portrait.alt = "";
+      caption.append(portrait, fighter.player_name);
+      card.append(art, caption);
+      arena.append(card);
+    });
+    arena.classList.remove("hidden");
+  }
+
+  // The queued marker contains no secret. Request it after all three clips finish.
+  let pendingReveal = null;
+  function requestReveal(id) {
+    return new Promise(resolve => {
+      if (ws?.readyState !== WebSocket.OPEN) return resolve(null);
+      const finish = msg => {
+        clearTimeout(timer);
+        pendingReveal = null;
+        resolve(msg);
+      };
+      const timer = setTimeout(() => finish(null), 5000);
+      pendingReveal = { id, finish };
+      ws.send(JSON.stringify({ type: "art_reveal", player_id: id, show_id: activeShowId }));
+    });
+  }
+
+  function showArtwork(item) {
+    if (item.artwork) {
+      els.drawing.src = item.artwork;
+      els.portrait.src = playerInfo[item.player_id]?.avatar || FALLBACK_AVATAR;
+      els.artist.textContent = item.player_name;
+      els.result.textContent = "";
+      els.gallery.classList.remove("hidden");
+    }
+    els.label.textContent = item.art_label;
+    if (item.points != null) {
+      els.result.textContent = "+" + item.points.toLocaleString() + " pts";
+    } else {
+      els.line.textContent = item.concept || item.text;
+      if (item.scores) els.result.textContent = item.scores.map(score => score + "/10").join("  ·  ");
+    }
+  }
+
   function hideResponse() {
+    els.gallery.classList.add("hidden");
+    arena.classList.add("hidden");
     els.responsePanel.classList.add("hidden");
   }
 
   // Called at the start of each queued line: show the player's card + text
   // while the narrator reads their submission, otherwise hide the panel.
   function updateResponse(item) {
+    if (item.ceremony) {
+      els.ceremony.textContent = item.speaker + " — " + item.text;
+      return;
+    }
+    if (item.art_label) return showArtwork(item);
+    if (item.ends_debate) return; // Keep both fighters visible until the verdict.
+    if (item.fighters) return showBrawl(item.fighters);
+    if (item.winner_id) {
+      for (const card of arena.querySelectorAll("figure")) {
+        card.classList.toggle("winner", card.dataset.player === item.winner_id);
+      }
+      return;
+    }
+    if (!arena.classList.contains("hidden") && item.role?.startsWith("judge_")) return;
     if (item && item.player_id) showResponse(item);
     else hideResponse();
   }
@@ -317,13 +405,13 @@
       els.roundQuestion.textContent = msg.scenario.narrator_setup || "";
       els.roundQuestion.classList.toggle("hidden", !msg.scenario.narrator_setup);
       els.roundPrompt.textContent = msg.scenario.phone_prompt || "";
-      els.roundPrompt.classList.toggle("hidden", !msg.scenario.phone_prompt);
+      els.roundPrompt.classList.toggle("hidden", !msg.scenario.phone_prompt || msg.round_mode === "drawing");
       roundTimerTotal = msg.round_timer_seconds || 0;
       roundTimerDeadline = msg.timer_deadline || 0;
       if (roundTimerInterval) clearInterval(roundTimerInterval);
       tickRoundTimer();
       roundTimerInterval = setInterval(tickRoundTimer, 250);
-      els.gameHint.textContent = "Players are writing…";
+      els.gameHint.textContent = msg.round_mode === "drawing" ? "Players are drawing…" : "Players are writing…";
     } else if (phase === "judging") {
       hideRoundPanel();
       els.leaderboardPanel.classList.add("hidden");
@@ -348,6 +436,7 @@
   function renderFinalScores(board) {
     if (!board || !board.rows) return;
     els.finalPanel.classList.remove("hidden");
+    els.ceremony.textContent = board.rows.length ? board.rows[0].nickname + " takes the crown!" : "";
     els.finalList.innerHTML = "";
     board.rows.forEach((row, i) => {
       const li = document.createElement("li");
@@ -475,6 +564,14 @@
         interrupt: !!item.interrupt,
         // Reveal metadata (only on the narrator's read-aloud of a submission):
         // lets the TV show the player's card + full text while it's spoken.
+        artwork: item.artwork,
+        art_label: item.art_label,
+        reveal_for: item.reveal_for,
+        points: item.points,
+        ceremony: item.ceremony,
+        ends_debate: item.ends_debate,
+        fighters: item.fighters,
+        winner_id: item.winner_id,
         player_id: item.player_id || null,
         player_name: item.player_name || null,
         display_text: item.display_text || null,
@@ -492,6 +589,11 @@
     try {
       while (audioQueue.length > 0) {
         const item = audioQueue.shift();
+        if (item.reveal_for) {
+          const reveal = await requestReveal(item.reveal_for);
+          if (currentPhase !== "judging") continue;
+          if (reveal) Object.assign(item, reveal);
+        }
         ttsEls().speaker.textContent = item.speaker;
         ttsEls().status.textContent = "Speaking…";
         highlightSpeaker(item.role);
@@ -585,17 +687,13 @@
       mainAudio = new Audio(URL.createObjectURL(blob));
       currentAudio = mainAudio;
       activeAudios.push(mainAudio);
-      let fired = false;
+      let interruptStart = null;
       const fire = () => {
-        if (fired) return;
-        fired = true;
-        // Pass main.role so the main speaker's card re-lights when the judge finishes.
-        playInterrupt(inter, main.role);
+        if (!interruptStart) interruptStart = playInterrupt(inter, main.role);
       };
-      // Cut in near the tail: ~70% through the clip, or after 1.5s if the
-      // duration isn't known yet (metadata still loading).
+      // Cut in near the tail of longer lines. Short lines get a full reply on end.
       const check = () => {
-        if (fired || mainAudio.paused || mainAudio.ended) return;
+        if (interruptStart || mainAudio.paused || mainAudio.ended) return;
         const d = mainAudio.duration;
         if (d && isFinite(d) && d > 2.0 && mainAudio.currentTime >= d - 1.1) {
           fire();
@@ -603,6 +701,7 @@
       };
       mainAudio.ontimeupdate = check;
       mainAudio.onended = () => {
+        fire();
         activeAudios = activeAudios.filter((a) => a !== mainAudio);
         if (currentAudio === mainAudio) currentAudio = null;
         URL.revokeObjectURL(mainAudio.src);
@@ -618,8 +717,12 @@
         if (currentAudio === mainAudio) currentAudio = null;
         showEnableSound();
       }
-      // Wait until the main clip has finished AND the interrupt has ended.
-      while (activeAudios.includes(mainAudio) || (interruptClip && !interruptClip.done)) {
+      while (activeAudios.includes(mainAudio)) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // Kokoro may still be synthesizing the reply when the main clip ends.
+      await interruptStart;
+      while (interruptClip && !interruptClip.done) {
         await new Promise((r) => setTimeout(r, 50));
       }
     } catch (err) {
@@ -645,6 +748,7 @@
       const audio = new Audio(URL.createObjectURL(blob));
       interruptClip = { audio, done: false };
       activeAudios.push(audio);
+      ttsEls().speaker.textContent = item.speaker;
       // Light up the interrupting judge's card while they talk over the main line.
       highlightSpeaker(item.role);
       audio.onended = () => {
@@ -690,6 +794,7 @@
 
   // Drop every queued line and stop whatever is on air (used on reset).
   function clearAudioQueue() {
+    pendingReveal?.finish(null);
     audioQueue.length = 0;
     activeShowId = null;
     if (interruptClip) {
@@ -761,6 +866,12 @@
   }
 
   // ---------- Buttons ----------
+  els.playAgain.addEventListener("click", () => {
+    if (currentPhase === "finished" && ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "play_again" }));
+    }
+  });
+
   els.startBtn.addEventListener("click", () => {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "start_game" }));

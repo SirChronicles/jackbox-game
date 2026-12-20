@@ -1,6 +1,6 @@
 {
   "llm_base_url": "http://192.168.1.101:11434/v1",
-  "llm_model": "jetelain/Qwen3.8-27B:latest",
+  "llm_model": "gemma4-26b-game:latest",
   "tts_base_url": "http://192.168.1.101:8880/v1",
   "cast_cards": [
     {

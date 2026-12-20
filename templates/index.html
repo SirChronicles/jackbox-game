@@ -93,6 +93,20 @@
         <button id="game-tts-skip" class="btn btn-secondary tts-skip-btn">⏭ Skip Audio</button>
       </div>
 
+      <section id="brawl" class="hidden" aria-label="Sketch Brawl"></section>
+      <section id="gallery" class="panel hidden" aria-label="Drawing showcase">
+        <img id="gallery-drawing" alt="Player drawing">
+        <div class="gallery-caption" aria-live="polite">
+          <div class="response-head">
+            <img id="gallery-portrait" class="response-avatar" alt="">
+            <strong id="gallery-name" class="response-name"></strong>
+          </div>
+          <div id="gallery-label"></div>
+          <p id="gallery-line"></p>
+          <div id="gallery-result"></div>
+        </div>
+      </section>
+
       <section id="response-panel" class="panel response-panel hidden">
         <div class="response-head">
           <img id="response-avatar" class="response-avatar" alt="Player portrait">
@@ -118,8 +132,12 @@
       </section>
 
       <section id="final-panel" class="panel final-panel hidden">
-        <h2>🏁 Final Scores</h2>
-        <ol id="final-list" class="leaderboard-list"></ol>
+        <div class="final-heading">
+          <h2>🏆 Grand Finale</h2>
+          <button id="play-again-btn" class="btn btn-start">Play Again (Keep Players)</button>
+        </div>
+        <p id="ceremony-line" aria-live="polite"></p>
+        <ol id="final-list" class="leaderboard-list final-list"></ol>
       </section>
 
       <div class="actions game-actions">

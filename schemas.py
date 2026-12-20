@@ -11,7 +11,7 @@ class CastCard(BaseModel):
 
 class GameConfig(BaseModel):
     llm_base_url: str = "http://192.168.1.101:11434/v1"
-    llm_model: str = "jetelain/Qwen3.8-27B:latest"
+    llm_model: str = "gemma4-26b-game:latest"
     tts_base_url: str = "http://192.168.1.101:8880/v1"
     cast_cards: List[CastCard] = [
         CastCard(
@@ -73,6 +73,21 @@ class TTSRequest(BaseModel):
 # the clip currently on air. All other clips must never overlap.
 # ---------------------------------------------------------------------------
 
+# Rebuttals are dialogue only. Keep votes, guesses and scores in judge_reviews.
+MAX_REBUTTALS = 5  # Three initial reviews plus up to five replies.
+REBUTTALS_SCHEMA = {
+    "type": "array", "minItems": 1, "maxItems": MAX_REBUTTALS,
+    "items": {
+        "type": "object",
+        "properties": {
+            "judge_id": {"type": "string", "enum": ["judge_1", "judge_2", "judge_3"]},
+            "spoken_critique": {"type": "string", "description": "A heated reply to the previous judge, at most 14 words."},
+            "interrupt": {"type": "boolean"},
+        },
+        "required": ["judge_id", "spoken_critique"],
+    },
+}
+
 STANDARD_JUDGING_SCHEMA = {
     "type": "object",
     "properties": {
@@ -97,6 +112,7 @@ STANDARD_JUDGING_SCHEMA = {
                             "nothing at all. Spoken style, no stage directions, no quotes."
                         ),
                     },
+                    "rebuttals": REBUTTALS_SCHEMA,
                     "judge_reviews": {
                         "type": "array",
                         "minItems": 3,
@@ -128,6 +144,7 @@ STANDARD_JUDGING_SCHEMA = {
                     "censored_by_g_rated",
                     "scenario_playout",
                     "judge_reviews",
+                    "rebuttals",
                 ],
             },
         },
@@ -174,6 +191,7 @@ BRAWL_JUDGING_SCHEMA = {
             "type": "string",
             "description": "1-2 sentences introducing the two fighters based on visual details in their drawings.",
         },
+        "rebuttals": REBUTTALS_SCHEMA,
         "judge_reviews": {
             "type": "array",
             "minItems": 3,
@@ -198,13 +216,13 @@ BRAWL_JUDGING_SCHEMA = {
                 "required": ["judge_id", "spoken_critique", "picked_winner_id"],
             },
         },
-        "overall_winner_id": {"type": "string"},
+        "overall_winner_id": {"type": "string", "description": "Exact player ID of the victorious fighter"},
         "narrator_outro": {
             "type": "string",
             "description": "1 sentence declaring the winner of the brawl.",
         },
     },
-    "required": ["narrator_intro", "judge_reviews", "overall_winner_id", "narrator_outro"],
+    "required": ["narrator_intro", "judge_reviews", "rebuttals", "overall_winner_id", "narrator_outro"],
 }
 
 # ---------------------------------------------------------------------------
@@ -234,3 +252,58 @@ class JoinMessage(BaseModel):
 
 class StartGameMessage(BaseModel):
     type: str = "start_game"
+
+# Separate contracts keep the blind vision request independent of the answer.
+CONCEPTS_SCHEMA = {
+    "type": "object",
+    "properties": {"concepts": {"type": "array", "items": {"type": "string"}}},
+    "required": ["concepts"],
+}
+
+BLIND_GUESSES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rebuttals": REBUTTALS_SCHEMA,
+        "judge_reviews": {
+            "type": "array", "minItems": 3, "maxItems": 3,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "judge_id": {"type": "string", "enum": ["judge_1", "judge_2", "judge_3"]},
+                    "guess": {"type": "string"},
+                    "spoken_critique": {"type": "string"},
+                },
+                "required": ["judge_id", "guess", "spoken_critique"],
+            },
+        },
+    },
+    "required": ["judge_reviews", "rebuttals"],
+}
+
+ACCURACY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "scores": {
+            "type": "array", "minItems": 3, "maxItems": 3,
+            "items": {"type": "integer", "minimum": 0, "maximum": 10},
+        },
+    },
+    "required": ["scores"],
+}
+
+BOSS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "boss": {"type": "string"},
+        "weaknesses": {
+            "type": "array", "minItems": 2, "maxItems": 3, "items": {"type": "string"},
+        },
+    },
+    "required": ["boss", "weaknesses"],
+}
+
+FINALE_SCHEMA = {
+    "type": "object",
+    "properties": {role: {"type": "string"} for role in ("narrator", "judge_1", "judge_2", "judge_3")},
+    "required": ["narrator", "judge_1", "judge_2", "judge_3"],
+}
