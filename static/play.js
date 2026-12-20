@@ -221,6 +221,12 @@
         localStorage.removeItem(LS_NICKNAME);
         localStorage.removeItem(LS_PORTRAIT);
         location.reload();
+      } else if (msg.type === "play_again") {
+        els.startedBanner.classList.add("hidden");
+        els.roundAnswer.value = "";
+        els.roundPrompt.textContent = "";
+        clearDrawing();
+        applyGameState({ phase: "idle" });
       } else if (msg.type === "lobby_reset") {
         // Host reset the lobby: drop our identity and return to the join form.
         manualClose = true;
@@ -397,9 +403,80 @@
     });
   }
 
+  const pad = document.getElementById("drawing-pad");
+  const canvas = document.getElementById("fighter-canvas");
+  const ink = canvas.getContext("2d");
+  ink.lineCap = ink.lineJoin = "round";
+  const strokes = [];
+  let pointer = null;
+  let drawingRound = null;
+
+  function redraw() {
+    pointer = null;
+    ink.fillStyle = "#ffffff";
+    ink.fillRect(0, 0, 512, 512);
+    for (const stroke of strokes) {
+      ink.strokeStyle = stroke.color;
+      ink.lineWidth = stroke.width;
+      ink.stroke(stroke.path);
+    }
+    document.getElementById("undo-stroke").disabled = !strokes.length;
+  }
+
+  function clearDrawing() {
+    strokes.length = 0;
+    redraw();
+  }
+
+  function point(e) {
+    const r = canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) * 512 / r.width, (e.clientY - r.top) * 512 / r.height];
+  }
+
+  canvas.onpointerdown = e => {
+    if (pointer !== null || e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointer = e.pointerId;
+    const [x, y] = point(e);
+    ink.strokeStyle = pad.querySelector("input[name=paint]:checked").value;
+    ink.lineWidth = Number(pad.querySelector("input[name=brush]:checked").value);
+    const path = new Path2D();
+    path.moveTo(x, y);
+    path.lineTo(x + 0.01, y);
+    ink.stroke(path);
+    strokes.push({path, color: ink.strokeStyle, width: ink.lineWidth, last: [x, y]});
+    document.getElementById("undo-stroke").disabled = false;
+  };
+  canvas.onpointermove = e => {
+    if (pointer !== e.pointerId) return;
+    const stroke = strokes[strokes.length - 1];
+    const next = point(e);
+    ink.beginPath();
+    ink.moveTo(...stroke.last);
+    ink.lineTo(...next);
+    ink.stroke();
+    stroke.path.lineTo(...next);
+    stroke.last = next;
+  };
+  canvas.onlostpointercapture = e => {
+    if (pointer === e.pointerId) pointer = null;
+  };
+  document.getElementById("undo-stroke").onclick = () => {
+    strokes.pop();
+    redraw();
+  };
+  document.getElementById("clear-drawing").onclick = clearDrawing;
+  clearDrawing();
+
   function applyGameState(msg) {
     if (!joined) return;
     const phase = msg.phase || "idle";
+    const active = phase === "prompt" && msg.round_mode === "drawing" && !!msg.scenario;
+    if (active && drawingRound !== msg.current_round) clearDrawing();
+    drawingRound = active ? msg.current_round : null;
+    els.roundPanel.parentElement.classList.toggle("drawing-active", active);
+    pad.classList.toggle("hidden", !active);
+    els.roundAnswer.classList.toggle("hidden", active);
     els.roundPanel.classList.remove("hidden");
     els.waitingPlayers.classList.add("hidden");
     els.waitingCount.parentElement.classList.add("hidden");
@@ -408,16 +485,17 @@
     els.roundLeaderboard.classList.add("hidden");
 
     if (phase === "prompt" && msg.scenario) {
-      els.roundPhaseBadge.textContent = "Round " + msg.current_round;
+      const hint = msg.current_round === 4 ? " · Secret · No words" : msg.current_round === 6 ? " · 2× points" : "";
+      els.roundPhaseBadge.textContent = "Round " + msg.current_round + hint;
       els.roundTitle.textContent = msg.scenario.round_title || "";
-      els.roundPrompt.textContent = msg.scenario.phone_prompt || msg.scenario.narrator_setup || "";
-      if (msg.my_submission) {
+      els.roundPrompt.textContent = msg.secret_concept || msg.scenario.phone_prompt || msg.scenario.narrator_setup || "";
+      if (msg.my_submission || msg.submitted_ids?.includes(playerId)) {
         markSubmitted();
       } else {
         els.roundAnswer.value = "";
         els.roundAnswer.disabled = false;
         els.roundSubmitBtn.classList.remove("hidden");
-        els.roundAnswer.focus();
+        if (!drawingRound) els.roundAnswer.focus();
       }
       if (msg.timer_deadline) {
         startRoundTimer(msg.timer_deadline, msg.round_timer_seconds);
@@ -448,7 +526,7 @@
       stopRoundTimer();
       els.roundTimer.classList.add("hidden");
       els.roundPhaseBadge.textContent = "Final";
-      els.roundTitle.textContent = "🏁 Final Scores";
+      els.roundTitle.textContent = "🏆 Grand Finale";
       els.roundPrompt.textContent = "That's a wrap! The host can start a new game from the TV.";
       els.roundAnswer.disabled = true;
       els.roundSubmitBtn.classList.add("hidden");
@@ -464,12 +542,19 @@
   }
 
   function markSubmitted() {
+    pad.classList.add("hidden");
     els.roundAnswer.disabled = true;
     els.roundSubmitBtn.classList.add("hidden");
     els.roundSubmittedNote.classList.remove("hidden");
   }
 
   els.roundSubmitBtn.addEventListener("click", () => {
+    if (drawingRound) {
+      if (ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: "submit_drawing", data: {image: canvas.toDataURL("image/png")}}));
+      }
+      return;
+    }
     const text = els.roundAnswer.value.trim();
     if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "submit", data: { text } }));
