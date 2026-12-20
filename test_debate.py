@@ -49,10 +49,11 @@ class DebateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_secret_and_score_follow_unscored_replies(self):
         call = AsyncMock(side_effect=[
-            ({"judge_reviews": self.reviews, "rebuttals": self.replies}, ""),
+            ({"judge_reviews": [dict(r, guess=k) for r, k in zip(self.reviews, "ABC")],
+              "rebuttals": self.replies}, ""),
             ({"scores": [6, 6, 6]}, ""),
         ])
-        with patch.object(llm, "llm_json_call", call):
+        with patch.object(llm, "llm_json_call", call), patch.object(llm.random, "shuffle"):
             result = await llm.judge_drawings(self.config, 4, self.entries, {}, {"p": "Birdsong"})
         items = self.batch(result)
         self.assertEqual([i["art_label"] for i in items[4:6]], ["Rebuttal", "Rebuttal"])

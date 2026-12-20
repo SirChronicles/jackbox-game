@@ -1,3 +1,4 @@
+from copy import deepcopy
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
@@ -88,7 +89,7 @@ REBUTTALS_SCHEMA = {
     },
 }
 
-STANDARD_JUDGING_SCHEMA = {
+_JUDGING_BASE_SCHEMA = {
     "type": "object",
     "properties": {
         "narrator_intro": {
@@ -128,13 +129,12 @@ STANDARD_JUDGING_SCHEMA = {
                                     "type": "string",
                                     "description": "Max 25 words. React to the submission and argue or banter with at least one other judge.",
                                 },
-                                "score": {"type": "integer", "minimum": 0, "maximum": 10},
                                 "interrupt": {
                                     "type": "boolean",
                                     "description": "True when this review interrupts a live argument between judges.",
                                 },
                             },
-                            "required": ["judge_id", "spoken_critique", "score"],
+                            "required": ["judge_id", "spoken_critique", "criteria"],
                         },
                     },
                 },
@@ -155,6 +155,60 @@ STANDARD_JUDGING_SCHEMA = {
     },
     "required": ["narrator_intro", "player_judgments", "narrator_outro"],
 }
+
+# Each weighted round has a ten-point budget per judge.
+CRISIS_CRITERIA = ("entertainment", "creativity", "effectiveness", "realism", "relevance")
+ALIBI_CRITERIA = ("entertainment", "creativity", "believability", "persuasiveness", "relevance")
+RUIN_CRITERIA = ("humour", "originality", "mood_destruction", "relevance", "delivery")
+ARSENAL_CRITERIA = ("weakness_exploitation", "combat_effectiveness", "creativity", "drawing_quality", "entertainment")
+BRAWL_CRITERIA = ("visual_creativity", "drawing_quality", "combat_effectiveness", "entertainment", "prompt_adherence")
+MAX_WEIGHT_SHIFT = 1.8
+
+
+def _preferences_schema(criteria):
+    preference = {
+        "type": "object",
+        "properties": {
+            "favor": {"type": "string", "enum": [*criteria, "none"]},
+            "reduce": {"type": "string", "enum": [*criteria, "none"]},
+            "shift": {"type": "number", "minimum": 0, "maximum": MAX_WEIGHT_SHIFT},
+        },
+        "required": ["favor", "reduce", "shift"],
+    }
+    roles = ["judge_1", "judge_2", "judge_3"]
+    return {
+        "type": "object", "properties": dict.fromkeys(roles, preference), "required": roles,
+    }
+
+
+def _ratings_schema(criteria):
+    return {
+        "type": "object",
+        "properties": {key: {"type": "integer", "minimum": 0, "maximum": 10} for key in criteria},
+        "required": list(criteria),
+    }
+
+
+def _weighted_judging_schema(criteria):
+    schema = deepcopy(_JUDGING_BASE_SCHEMA)
+    player = schema["properties"]["player_judgments"]["items"]
+    if criteria == ARSENAL_CRITERIA:
+        player["properties"]["scenario_playout"]["description"] = (
+            "One short sentence describing the drawn weapon's attack before impact. Leave the outcome to the server."
+        )
+    else:
+        schema["properties"]["judge_preferences"] = _preferences_schema(criteria)
+        schema["required"].append("judge_preferences")
+    review = player["properties"]["judge_reviews"]["items"]
+    review["properties"]["criteria"] = _ratings_schema(criteria)
+    return schema
+
+
+STANDARD_JUDGING_SCHEMA = _weighted_judging_schema(ARSENAL_CRITERIA)
+CRISIS_JUDGING_SCHEMA = _weighted_judging_schema(CRISIS_CRITERIA)
+ALIBI_JUDGING_SCHEMA = _weighted_judging_schema(ALIBI_CRITERIA)
+RUIN_JUDGING_SCHEMA = _weighted_judging_schema(RUIN_CRITERIA)
+
 
 # ---------------------------------------------------------------------------
 # Round scenario schema
@@ -187,6 +241,7 @@ ROUND_PROMPT_SCHEMA = {
 BRAWL_JUDGING_SCHEMA = {
     "type": "object",
     "properties": {
+        "judge_preferences": _preferences_schema(BRAWL_CRITERIA),
         "narrator_intro": {
             "type": "string",
             "description": "1-2 sentences introducing the two fighters based on visual details in their drawings.",
@@ -207,22 +262,18 @@ BRAWL_JUDGING_SCHEMA = {
                         "type": "string",
                         "description": "Max 30 words describing how the two drawings fight and arguing with another judge.",
                     },
-                    "picked_winner_id": {"type": "string"},
+                    "fighter_1": _ratings_schema(BRAWL_CRITERIA),
+                    "fighter_2": _ratings_schema(BRAWL_CRITERIA),
                     "interrupt": {
                         "type": "boolean",
                         "description": "True when this review interrupts a live argument between judges.",
                     },
                 },
-                "required": ["judge_id", "spoken_critique", "picked_winner_id"],
+                "required": ["judge_id", "spoken_critique", "fighter_1", "fighter_2"],
             },
         },
-        "overall_winner_id": {"type": "string", "description": "Exact player ID of the victorious fighter"},
-        "narrator_outro": {
-            "type": "string",
-            "description": "1 sentence declaring the winner of the brawl.",
-        },
     },
-    "required": ["narrator_intro", "judge_reviews", "rebuttals", "overall_winner_id", "narrator_outro"],
+    "required": ["judge_preferences", "narrator_intro", "judge_reviews", "rebuttals"],
 }
 
 # ---------------------------------------------------------------------------
@@ -253,14 +304,16 @@ class JoinMessage(BaseModel):
 class StartGameMessage(BaseModel):
     type: str = "start_game"
 
-# Separate contracts keep the blind vision request independent of the answer.
+# Abstract Art uses private letter selections. Only the scorer gets the answer key.
 CONCEPTS_SCHEMA = {
     "type": "object",
     "properties": {"concepts": {"type": "array", "items": {"type": "string"}}},
     "required": ["concepts"],
 }
 
-BLIND_GUESSES_SCHEMA = {
+ART_CHOICE_KEYS = "ABCDEFGHIJ"
+ART_VISUAL_CRITERIA = ("creativity", "visual_clarity", "artistic_execution", "entertainment")
+ART_GUESSES_SCHEMA = {
     "type": "object",
     "properties": {
         "rebuttals": REBUTTALS_SCHEMA,
@@ -270,10 +323,11 @@ BLIND_GUESSES_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "judge_id": {"type": "string", "enum": ["judge_1", "judge_2", "judge_3"]},
-                    "guess": {"type": "string"},
+                    "guess": {"type": "string", "enum": list(ART_CHOICE_KEYS)},
+                    "criteria": _ratings_schema(ART_VISUAL_CRITERIA),
                     "spoken_critique": {"type": "string"},
                 },
-                "required": ["judge_id", "guess", "spoken_critique"],
+                "required": ["judge_id", "guess", "criteria", "spoken_critique"],
             },
         },
     },

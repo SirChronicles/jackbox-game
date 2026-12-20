@@ -353,6 +353,7 @@
     }
     els.label.textContent = item.art_label;
     if (item.points != null) {
+      if (item.display_text) els.line.textContent = item.display_text;
       els.result.textContent = "+" + item.points.toLocaleString() + " pts";
     } else {
       els.line.textContent = item.concept || item.text;

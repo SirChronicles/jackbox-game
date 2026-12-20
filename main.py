@@ -603,7 +603,7 @@ async def _run_judging(room_code: str) -> None:
 
     if session.current_round == 4:
         session.art_scores = {
-            j["player_id"]: [r["score"] for r in j["judge_reviews"]]
+            j["player_id"]: [r["accuracy"] for r in j["judge_reviews"]]
             for j in judgment["player_judgments"]
         }
 
