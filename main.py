@@ -272,6 +272,8 @@ class GameSession:
         # with a strict "never repeat/paraphrase/reuse" rule so the panel stops
         # sounding like the same voice every round. Cleared on a new game.
         self.recent_judge_lines: List[str] = []
+        self.recent_scenarios: List[str] = []
+
 
     def cancel_timer(self) -> None:
         if self.timer_task is not None:
@@ -307,6 +309,7 @@ class GameSession:
         self.commentary_done_event = None
         self.commentary_in_flight = False
         self.recent_judge_lines = []
+        self.recent_scenarios = []
 
 
 game_sessions: Dict[str, GameSession] = {}
@@ -648,7 +651,13 @@ async def _start_round(room_code: str) -> None:
     session.leaderboard = None
     session.phase = "prompt"
 
-    scenario = await generate_round_scenario(cfg, round_number)
+    scenario = await generate_round_scenario(
+        cfg, round_number, recent_scenarios=session.recent_scenarios
+    )
+    if scenario and scenario.get("narrator_setup"):
+        session.recent_scenarios.append(scenario["narrator_setup"])
+        if len(session.recent_scenarios) > 15:
+            session.recent_scenarios = session.recent_scenarios[-15:]
     session.scenario = scenario
     # Timer is held (deadline 0) until the narrator finishes reading the
     # setup, so the countdown never races the read-aloud.
@@ -711,6 +720,7 @@ async def start_game_flow(room_code: str) -> None:
     # Fresh game: the anti-repetition memory starts empty so round 1's judges
     # aren't constrained by the previous game's lines.
     session.recent_judge_lines = []
+    session.recent_scenarios = []
     await _start_round(room_code)
 
 
