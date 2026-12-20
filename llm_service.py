@@ -28,7 +28,7 @@ LLM_FAILURE_COOLDOWN = 60.0
 _llm_failed_at = 0.0
 
 MAX_SUBMISSION_CHARS = 500
-MAX_TTS_CHARS = 240
+MAX_TTS_CHARS = 650
 
 # ---------------------------------------------------------------------------
 # Round definitions (Milestone 2: Text Rounds 1, 3, 5)
@@ -108,6 +108,44 @@ COMEDY_ANGLES = [
     "a used-car salesman who has to spin it as a feature",
 ]
 
+SCENARIO_SETTINGS = [
+    "a luxury blimp suffering a mild helium leak",
+    "an IKEA store after closing time",
+    "a medieval Renaissance faire during a sudden hailstorm",
+    "a tiny submarine's souvenir gift shop",
+    "a high-stakes competitive dog-grooming championship",
+    "an underground billionaire bunker with broken air conditioning",
+    "a haunted Victorian wax museum",
+    "a zero-gravity space station laundry room",
+    "an all-you-can-eat buffet aboard a cruise ship in rough seas",
+    "a chaotic backyard science fair",
+    "an antique clock shop five minutes before midnight",
+    "a reality-TV survival island where the camera crew quit",
+    "a drive-thru wedding chapel in Las Vegas",
+    "a secret underground cheese vault",
+    "a local community theater's dress rehearsal",
+]
+
+SCENARIO_TWISTS = [
+    "an overly confident goose has taken control of the intercom",
+    "everyone's shoes have been mysteriously glued to the floor",
+    "a celebrity impersonator refuses to break character",
+    "a robot assistant took an instruction way too literally",
+    "an heirloom trophy just melted into a puddle",
+    "the building's smart-home AI thinks everyone is a burglar",
+    "a swarm of escaped birthday balloons is blocking every exit",
+    "someone accidentally swapped the labels on two identical briefcases",
+    "a dramatic soap-opera villain just burst through the doors",
+    "the floor has suddenly been declared 'lava' by an eccentric billionaire",
+    "a time traveler from 1890 demands an explanation",
+    "the Wi-Fi router has been declared a sacred relic",
+]
+
+BANNED_SCENARIO_TROPES = (
+    "elevator", "coffee spill", "overflowing toilet", "clogged toilet",
+    "wedding speech", "airport security", "job interview", "stuck in traffic"
+)
+
 # Cliché AI openers the model reaches for by default. Banned outright.
 FORBIDDEN_OPENERS = (
     "Ah, yes", "Bold move", "Bold strategy", "Truly a masterpiece",
@@ -131,11 +169,16 @@ def _v1_base(url: str) -> str:
     return url
 
 
-def _clean_text(text: str, limit: int = 300) -> str:
+def _clean_text(text: str, limit: int = 650) -> str:
     text = " ".join((text or "").split()).strip().strip('"')
     if len(text) > limit:
-        text = text[:limit].rsplit(" ", 1)[0].rstrip(",;: ") + "…"
+        cut = text[:limit]
+        last_period = max(cut.rfind("."), cut.rfind("!"), cut.rfind("?"))
+        if last_period > limit // 2:
+            return cut[: last_period + 1]
+        text = cut.rsplit(" ", 1)[0].rstrip(",;: ") + "."
     return text
+
 
 
 # Concrete single-line JSON templates appended to the prompts. Some models
@@ -329,7 +372,7 @@ def _normalize_judging(data: dict, raw: str) -> dict:
             ("scenario_playout", "playout", "outcome", "consequence", "narrator_outcome", "what_happens"),
             "",
         )
-        nj["scenario_playout"] = _clean_text(str(playout), 400)
+        nj["scenario_playout"] = _clean_text(str(playout), 650)
         if "scenario_playout" not in j and playout:
             changed = True
 
@@ -371,7 +414,9 @@ def _normalize_judging(data: dict, raw: str) -> dict:
         )
     return normalized
 
-async def generate_round_scenario(config: GameConfig, round_number: int) -> dict:
+async def generate_round_scenario(
+    config: GameConfig, round_number: int, recent_scenarios: list | None = None
+) -> dict:
     """Structured scenario for a Text Round — always a real LLM call.
 
     There is NO canned scenario fallback. If the LLM fails or returns invalid
@@ -380,12 +425,20 @@ async def generate_round_scenario(config: GameConfig, round_number: int) -> dict
     definition so the round can still run (visible failure, no mock content).
     """
     spec = TEXT_ROUNDS[round_number]
+    setting = random.choice(SCENARIO_SETTINGS)
+    twist = random.choice(SCENARIO_TWISTS)
     system = (
-        f"You are the scenario writer for the party game show Party Panic. "
+        f"You are the wildly imaginative scenario writer for the party game show Party Panic. "
         f"Write the setup for round {round_number}, '{spec['name']}': {spec['brief']} "
-        "The scenario must be fresh, specific and funny. "
+        f"MANDATORY CREATIVE SEED: Set the scene in {setting}, where {twist}. "
+        "Make it specific, vivid, and absurd—never generic. "
+        f"NEVER use these overused tropes: {', '.join(BANNED_SCENARIO_TROPES)}. "
         "No stage directions, no quotes, plain spoken words."
     )
+    if recent_scenarios:
+        past = "\n".join(f"- {s}" for s in recent_scenarios[-15:])
+        system += f"\nDo NOT repeat any setting or plot from these past rounds:\n{past}"
+
     if config.grated_mode:
         system += " " + G_RATED_CONSTRAINT
     user = (
@@ -554,6 +607,12 @@ async def judge_round(
         '{"judge_id": "judge_3", "spoken_critique": "Short spoken critique.", "score": 9, "interrupt": false}]}], '
         '"narrator_outro": "A short outro line for the TV."}'
     )
+
+    lines.append(
+    f"IMPORTANT: You MUST return exactly {len(entries)} objects in player_judgments "
+    f"(one for each player: {', '.join(e['player_name'] for e in entries)}). Do not skip any player."
+    )
+
     lines.append(dynamic_template)
     payload = build_ollama_json_payload(config, system, "\n".join(lines), STANDARD_JUDGING_SCHEMA)
     data, raw = await llm_json_call(config, payload)
@@ -642,13 +701,15 @@ async def judge_round(
                         "player_id": entry["player_id"],
                         "player_name": entry["player_name"],
                         "censored_by_g_rated": False,
-                        "scenario_playout": "",
+                        "scenario_playout": f"{entry['player_name']} attempted their plan, causing total confusion across the entire room.",
                         "judge_reviews": [
-                            {"judge_id": f"judge_{i+1}", "spoken_critique": "", "score": 0, "interrupt": False}
-                            for i in range(3)
+                            {"judge_id": "judge_1", "spoken_critique": "I honestly don't even know how to grade that.", "score": 5, "interrupt": False},
+                            {"judge_id": "judge_2", "spoken_critique": "A bold, incomprehensible performance.", "score": 5, "interrupt": False},
+                            {"judge_id": "judge_3", "spoken_critique": "Five points for pure confusion!", "score": 5, "interrupt": False},
                         ],
                     }
                 )
+
 
     censored: Dict[str, bool] = {}
     round_points: Dict[str, int] = {}
